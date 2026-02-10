@@ -1,0 +1,538 @@
+---
+title: "Untitled"
+author: "Felix Offensperger"
+date: "2025-02-17"
+output: html_document
+---
+
+```{r}
+
+
+
+library(tidyverse)
+library(ggridges)
+
+ROOT <- normalizePath(file.path("..", ".."), mustWork = FALSE)
+rel_path <- function(...) file.path(ROOT, ...)
+OUT_DIR <- rel_path("Dataset_Dataset_TCGA", "new_analysis", "figures")
+dir.create(OUT_DIR, showWarnings = FALSE, recursive = TRUE)
+
+TABLE_MIRNA <- file.path(OUT_DIR, "table_mirna.tex")
+TABLE_RNA <- file.path(OUT_DIR, "table_RNA.tex")
+FUZZIFIER_PATH <- rel_path("Fuzzifier_tidyverse", "fuzzifier.R")
+
+if (!file.exists(FUZZIFIER_PATH)) stop("Missing fuzzifier: ", FUZZIFIER_PATH)
+
+mirna= readr::read_tsv("../miRNA.tsv")
+rna=readr::read_tsv("../RNA.tsv")
+
+read_metadata=function(path){
+temp=readr::read_tsv(path)
+temp=temp%>%dplyr::select(Tumor,cases,sample_type,cases.submitter_id)
+temp=temp%>%filter(sample_type %in% c("Solid Tissue Normal","Primary Tumor"))
+temp
+}
+
+mapping_mirna= read_metadata("../miRNA_metadata.tsv")
+mapping_rna= read_metadata("../RNA_metadata.tsv")
+
+mapping_mirna$sample_type=gsub(" ","_",mapping_mirna$sample_type)
+mapping_rna$sample_type=gsub(" ","_",mapping_rna$sample_type)
+```
+
+
+
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(ggplot2)
+
+feature_id <- "TP53"   # <-- change to your feature (must match rna$id)
+
+
+remove_outliers_and_calculate_mean <- function(x,f=0.1) {
+    # Sort the vector
+    sorted_x <- sort(x)
+    
+    # Calculate the number of elements to remove
+    n <- length(x)
+    remove_count <- ceiling(n * f)
+    
+    # Remove the highest and lowest 10 percent
+    trimmed_x <- sorted_x[(remove_count + 1):(n - remove_count)]
+    
+    # Calculate the mean of the trimmed vector
+    mean(trimmed_x)
+}
+
+# 1) Long format for one feature
+df_feat <- rna %>%
+  filter(id == feature_id) %>%
+  pivot_longer(-id, names_to = "case", values_to = "signal") %>%
+  mutate(
+    log2_signal = log2(signal + 1),
+    sample_type_code = str_extract(case, "-(\\d\\d)[A-Z]") %>% str_remove_all("[-A-Z]"),
+    tissue = case_when(
+      sample_type_code == "01" ~ "Tumor",
+      sample_type_code == "11" ~ "Normal",
+      TRUE ~ "Other"
+    )
+  ) %>%
+  filter(tissue %in% c("Tumor", "Normal")) %>%
+  left_join(mapping_rna %>% select(Tumor, cases), by = c("case" = "cases"))
+
+
+df_feat   <- df_feat   %>%dplyr::filter(!Tumor %in% c("BLCA","CESC","COAD","LIHC","LGG","OV","SKCM"))
+# 2) Mean of normal tissue per cancer type (red marker)
+normal_means <- df_feat %>%
+  filter(tissue == "Normal") %>%
+  group_by(Tumor) %>%
+  summarise(
+    mean_normal = remove_outliers_and_calculate_mean(log2_signal, f = 0.1),
+    .groups = "drop"
+  )
+# 3) Violin plot: Tumor vs Normal per cancer type + red normal mean
+
+df_feat <- df_feat %>%
+  filter(!is.na(Tumor)) %>%
+  droplevels()
+
+
+
+ggplot(df_feat, aes(x = tissue, y = log2_signal, fill = tissue)) +
+  geom_violin(trim = TRUE, scale = "width") +
+  geom_hline(
+    data = normal_means,
+    aes(yintercept = mean_normal),
+    color = "red",
+    linewidth = 0.8
+  ) +
+  facet_wrap(~ Tumor, scales = "free_x",ncol=12) +
+  labs(
+    title = paste0("Dataset_Dataset_TCGA log2 distribution for ", feature_id),
+    x = NULL,
+    y = "log2(signal + 1)"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    axis.text.x = element_blank(),
+    panel.grid.minor = element_blank(),
+    strip.text = element_text(face = "bold"),
+
+  )
+
+
+
+ggsave(
+  filename = "figures/fuzzifier/tcga/FC_motivation.pdf",
+  width = 8,
+  height = 4,
+  units = "in",
+  device = cairo_pdf
+)
+
+```
+
+
+
+```{r}
+
+
+
+ggplot(mapping_mirna,aes(x=Tumor,fill=sample_type))+  geom_bar(position="stack")+ theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))
+t=table(mapping_mirna$Tumor,mapping_mirna$sample_type)
+
+print(xtable::xtable(t, type = "latex"), file = TABLE_MIRNA)
+
+
+ggplot(mapping_rna,aes(x=Tumor,fill=sample_type))+  geom_bar(position="stack")+ theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))
+t=table(mapping_rna$Tumor,mapping_rna$sample_type)
+
+
+print(xtable::xtable(t, type = "latex"), file = TABLE_RNA)
+
+mapping_mirna=mapping_mirna%>%dplyr::filter(!Tumor %in% c("BLCA","CESC","COAD","LIHC","LGG","OV","SKCM"))
+mapping_rna=mapping_rna%>%dplyr::filter(!Tumor %in% c("BLCA","CESC","COAD","LIHC","LGG","OV","SKCM"))
+
+rna=rna%>%dplyr::select(c("id",mapping_rna$cases))
+mirna=mirna%>%dplyr::select(c("id",mapping_mirna$cases))
+
+
+mapping=readr::read_tsv("../metadata_benchmark.tsv")
+
+
+mapping=mapping %>%
+dplyr::group_by(cases.submitter_id) %>%
+  dplyr::mutate(duplicateID = dplyr::row_number(),id=paste(cases.submitter_id,duplicateID,sep="-")) %>%
+  dplyr::ungroup()
+rna=rna[,c("id",mapping$RNA)]
+names(rna)=c("id",mapping$id)
+mirna=mirna[,c("id",mapping$miRNA)]
+names(mirna)=c("id",mapping$id)
+
+```
+
+
+
+
+```{r}
+remove_outliers_and_calculate_mean <- function(x,f=0.1) {
+    # Sort the vector
+    sorted_x <- sort(x)
+    
+    # Calculate the number of elements to remove
+    n <- length(x)
+    remove_count <- ceiling(n * f)
+    
+    # Remove the highest and lowest 10 percent
+    trimmed_x <- sorted_x[(remove_count + 1):(n - remove_count)]
+    
+    # Calculate the mean of the trimmed vector
+    mean(trimmed_x)
+}
+```
+
+
+
+```{r}
+
+#todo:
+#mean per sample
+
+
+fcs_mirna=list()
+
+for (tumor in unique(mapping$project)){
+    mapping_comparison = mapping  %>% filter(project == tumor) 
+    
+ 
+    normal_samples=mirna%>%select( unlist(mapping_comparison%>%filter(mapping_comparison$sample_type=="Solid Tissue Normal")%>%select(id)) )
+    
+    plot(apply(normal_samples,1,mean), apply(normal_samples,1,sd),log="xy")
+    ref=apply(normal_samples,MARGIN = 1,remove_outliers_and_calculate_mean)
+    
+    tcases= unname(unlist(mapping_comparison%>%filter(mapping_comparison$sample_type=="Primary Tumor")%>%select(id)))
+    tumor_samples=mirna%>%select( tcases )
+
+    fcs=apply(tumor_samples,MARGIN = 2,function(x)log2(x+1)-log2(ref+1))
+    names(fcs)=tcases
+    
+    fcs=t(t(fcs)-colMeans(fcs))
+    print(plot(apply(fcs,1,mean),apply(fcs,1,sd),main=tumor))
+    print(plot(apply(fcs,2,mean),apply(fcs,2,sd),main=tumor))
+    print(boxplot(apply(fcs,1,mean),main=tumor))
+    
+    fcs_mirna[[tumor]]=fcs
+}
+
+mirna_fc=as.data.frame(do.call(cbind,fcs_mirna))
+mirna_fc$id=mirna$id
+
+
+
+```
+
+
+
+```{r}
+
+fcs_rna=list()
+#normal_samples=rna%>%select( unlist(mapping%>%filter(mapping$sample_type=="Solid Tissue Normal")%>%select(id)) )
+
+for (tumor in unique(mapping$project)){
+    mapping_comparison = mapping  %>% filter(project == tumor) 
+    
+
+    normal_samples=rna%>%select( unlist(mapping_comparison%>%filter(mapping_comparison$sample_type=="Solid Tissue Normal")%>%select(id)) )
+    ref=apply(normal_samples,MARGIN = 1,remove_outliers_and_calculate_mean)
+    
+    tcases= unname(unlist(mapping_comparison%>%filter(mapping_comparison$sample_type=="Primary Tumor")%>%select(id)))
+    tumor_samples=rna%>%select( tcases )
+
+    fcs=apply(tumor_samples,MARGIN = 2,function(x)log2(x+1)-log2(ref+1))
+    names(fcs)=tcases
+    
+    fcs=t(t(fcs)-colMeans(fcs))
+    print(plot(apply(fcs,1,mean),apply(fcs,1,sd),main=tumor))
+    print(plot(apply(fcs,2,mean),apply(fcs,2,sd),main=tumor))
+    print(boxplot(apply(fcs,1,mean),main=tumor))
+    fcs_rna[[tumor]]=fcs
+}
+
+rna_fc=as.data.frame(do.call(cbind,fcs_rna))
+rna_fc$id=rna$id
+```
+
+
+```{r}
+
+cuts=unlist(c(c(0,0.03,0.06,0.09),c(.06,0.09,0.15,0.20),c(.15,0.20,0.8,0.85),c(.8,0.85,0.91,0.94),c(.91,0.94,0.97,1)))
+          
+mirna_long=mirna_fc %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+mirna_long$Tumor=mapping_mirna$Tumor[match(mirna_long$sample,mapping_mirna$cases)]
+
+mirna_long <- mirna_long %>% group_by(id) %>% mutate(centered_fc = count-mean(count))
+mirna_long <- mirna_long %>% group_by(id) %>% mutate(scaled_fc = scale(count))
+
+rna_long=rna_fc %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+rna_long$Tumor=mapping_rna$Tumor[match(rna_long$sample,mapping_rna$cases)]
+rna_long <- rna_long %>% group_by(id) %>% mutate(centered_fc = count-mean(count))
+rna_long <- rna_long %>% group_by(id) %>% mutate(scaled_fc =scale(count))
+
+
+gg1=ggplot(data=mirna_long, aes(x=count)) + 
+  geom_histogram(fill="blue",alpha=0.5,binwidth=.1)+
+  geom_boxplot(y=-10,width=10)+
+  geom_vline(xintercept = quantile(mirna_long$count,probs = cuts),col="red")+
+  xlim(c(-5,5))+
+  ggtitle("FC distribution miRNA")
+gg2=ggplot(data=rna_long, aes(x=count)) + 
+  geom_histogram(fill="blue",alpha=0.5,binwidth=.1)+
+  geom_boxplot(y=-10,width=10)+
+  geom_vline(xintercept = quantile(rna_long$count,probs = cuts),col="red")+
+  xlim(c(-5,5))+
+  ggtitle("FC distribution RNA")
+
+print(cowplot::plot_grid(gg1,gg2))
+
+gg1=NULL
+gg2=NULL
+
+
+
+```
+
+
+
+```{r}
+
+source(FUZZIFIER_PATH)
+
+fc_params=list(
+ quantile(mirna_long$count,probs =c(0,0.03,0.06,0.09)),
+ quantile(mirna_long$count,probs =c(.06,0.09,0.15,0.20)),
+ quantile(mirna_long$count,probs =c(.15,0.20,0.8,0.85)),
+ quantile(mirna_long$count,probs =c(.8,0.85,0.91,0.94)),
+ quantile(mirna_long$count,probs =c(.91,0.94,0.97,1))
+)
+fc_type="trap"
+#fc_params=list(c(-2.25,-2,-1.5,-1.25),c(-1.5,-1.25,-.75,-.5),c(-.75,-.5,.5,.75),c(.5,.75,1.25,1.5),c(1.25,1.5,2,2.25))
+fc_names=c("DOWN","down","NEUTRAL","up","UP")
+
+fc_mirna=generate_fuzzy_concepts(params=fc_params ,type=fc_type,interval=seq(-20,20,by=0.01), names = fc_names)
+plot_fc(fc_mirna,fc_names,color_key=c("DOWN"="darkblue","down"="blue","NEUTRAL"="azure4","up"="orange","UP"="red"),xlim=c(-5,5))
+
+ggsave("../figures/fuzzy_concept_mirna.pdf",width=6,height=4)
+
+
+
+fv_mirna=fuzzify_data(mirna_long,
+                     params=fc_params ,type=fc_type,names = fc_names,
+                     col_features="id",col_value = "count",col_sample = "sample",col_condition = "Tumor")
+
+fuzzy_values_mirna=transform_to_wide(fv_mirna)
+
+
+ggplot(fv_mirna,aes(x=membership,fill=set))+geom_histogram()
+
+```
+
+```{r}
+
+#fc_params=list(c(-3.25,-2.75,-2.25,-1.75),c(-2.25,-1.75,-1.25,-.75), c(-1.25,-.75,.75,1.25) ,c(.75,1.25,1.75,2.25),c(1.75,2.25,2.75,3.25))
+fc_params=list(
+ quantile(rna_long$count,probs =c(0,0.03,0.06,0.09)),
+ quantile(rna_long$count,probs =c(.06,0.09,0.15,0.20)),
+ quantile(rna_long$count,probs =c(.15,0.20,0.8,0.85)),
+ quantile(rna_long$count,probs =c(.8,0.85,0.91,0.94)),
+ quantile(rna_long$count,probs =c(.91,0.94,0.97,1))
+)
+fc_rna=generate_fuzzy_concepts(params=fc_params ,type=fc_type,interval=seq(-20,20,by=0.01), names = fc_names)
+plot_fc(fc_rna,fc_names,color_key=c("DOWN"="darkblue","down"="blue","NEUTRAL"="azure4","up"="orange","UP"="red"),xlim=c(-5,5))
+ggsave("../figures/fuzzy_concept_rna.pdf",width=6,height=4)
+
+
+fv_rna=fuzzify_data(rna_long,
+                     params=fc_params ,type=fc_type,names = fc_names,
+                     col_features="id",col_value = "count",col_sample = "sample",col_condition = "Tumor")
+
+fuzzy_values_rna=transform_to_wide(fv_rna)
+
+ggplot(fv_rna,aes(x=membership,fill=set))+geom_histogram()
+
+
+```
+
+
+
+```{r}
+write.table(fuzzy_values_mirna,"fuzzy_values_miRNA.tsv",sep="\t",row.names=FALSE,col.names = TRUE,quote = FALSE)
+
+write.table(fuzzy_values_rna,"fuzzy_values_RNA.tsv",sep="\t",row.names=FALSE,col.names = TRUE,quote = FALSE)
+
+write.table(mapping,"mapping.tsv",sep="\t",row.names=FALSE,col.names = TRUE,quote = FALSE)
+
+
+```
+
+
+
+
+
+
+```{r}
+fuzzy_values_mirna$condition=mapping$project[match(fuzzy_values_mirna$sample,mapping$id)]
+fuzzy_values_rna$condition=mapping$project[match(fuzzy_values_rna$sample,mapping$id)]
+
+
+fuzzy_mirna_condition=fuzzy_values_mirna%>%group_by(condition,features)%>%  summarise(across(where(is.numeric), ~ mean(.x, na.rm = TRUE)))
+fuzzy_rna_condition=fuzzy_values_rna%>%group_by(condition,features)%>%  summarise(across(where(is.numeric), ~ mean(.x, na.rm = TRUE)))
+
+
+fuzzy_mirna_condition_long=fuzzy_mirna_condition%>%  pivot_longer(!c(condition,features), names_to = "set", values_to = "membership") %>%mutate(type="miRNA") # Pivot to long format
+fuzzy_rna_condition_long=fuzzy_rna_condition%>%  pivot_longer(!c(condition,features), names_to = "set", values_to = "membership")%>%mutate(type="RNA")  # Pivot to long format
+
+
+
+
+
+data=rbind(fuzzy_mirna_condition_long,fuzzy_rna_condition_long)
+
+data=data%>%mutate(set=factor(set,levels=fc_names))
+data=data%>%mutate(type=factor(type,levels=c("miRNA","RNA")))
+
+# Summarize the data by type and set
+summarized_data <- data %>%
+    group_by(type, set) %>%
+    summarize(sum_membership = sum(membership))
+
+# Calculate the percentages
+summarized_data <- summarized_data %>%
+    group_by(type) %>%
+    mutate(percentage = sum_membership / sum(sum_membership) * 100)
+
+# Plot the data
+ggplot(summarized_data, aes(x = set, y = sum_membership, fill = set)) +
+    geom_bar(stat = "identity") +
+    geom_text(aes(label = paste0(round(percentage, 1), "%")), vjust = -0.35) +
+    facet_wrap(~ type, scales = "free_y") +
+    labs(title = "Sum of Memberships for Every Set by Type", x = "Set", y = "Sum of Memberships")+
+  theme_minimal(
+    base_size = 20,
+  )+theme(legend.position="none")
+
+ggsave("./figures/tcga_condition_fuzzy_values_pertype.pdf",height=5,width=15)
+
+
+# Summarize the data
+summarized_data <- data %>%
+    group_by(type, set, condition) %>%
+    summarize(sum_membership = sum(membership))
+
+# Calculate the percentages
+summarized_data <- summarized_data %>%
+    group_by(type, condition) %>%
+    mutate(percentage = sum_membership / sum(sum_membership) * 100)
+    # Plot the data
+ggplot(summarized_data, aes(x = set, y = sum_membership, fill = set)) +
+    geom_bar(stat = "identity") +
+    geom_text(aes(label = paste0(round(percentage, 1), "%")), vjust = -0.5) +
+    ggh4x::facet_grid2(condition ~ type, scales = "free_y", independent = "y") +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.3))) +
+    labs(title = "Sum of Memberships for Every Set by Type and Condition", x = "Set", y = "Sum of Memberships")+
+  theme_minimal(
+    base_size = 20,
+  )+theme(legend.position="none")
+ggsave("./figures/tcga_condition_fuzzy_values_pertypeandstate.pdf",height=15,width=15)
+
+```
+
+
+
+
+
+```{r}
+
+summarized_data
+
+
+
+```
+
+
+
+
+
+```{r}
+library(KEGGREST)
+library(org.Hs.eg.db)
+
+hsa_path_eg  <- keggLink("pathway", "hsa") %>% 
+    tibble(pathway = ., eg = sub("hsa:", "", names(.)))
+
+hsa_kegg_anno <- hsa_path_eg %>%
+    mutate(
+        symbol = mapIds(org.Hs.eg.db, eg, "SYMBOL", "ENTREZID"),
+        ensembl = mapIds(org.Hs.eg.db, eg, "ENSEMBL", "ENTREZID")
+    )
+
+pathways=hsa_kegg_anno[,c("pathway","symbol")]
+names(pathways)=c("term","gene")
+all_pathways=unique(pathways$term)
+
+if("features" %in% names(fuzzy_rna_condition_long))fuzzy_rna_condition_long=rename(fuzzy_rna_condition_long, "feature" = "features")
+
+
+pw_mems=list()
+for( cancer in unique(fuzzy_rna_condition_long$condition) ){
+  pw_mems[[cancer]]=get_pathway_memberships(fuzzy_rna_condition_long %>% subset(set%in% c("up","UP") &condition ==cancer) ,pathways)
+#"DOWN","down",
+}
+
+
+
+
+
+```
+
+
+
+```{r}
+ora_plot_facet=function(df){
+    df <- as.data.frame(df) 
+
+  df <- tibble::as_tibble(df) 
+  df <- df %>%
+  mutate(
+    neg_log10_p = -log10(p_value + 1e-10),  # avoid -Inf for p = 0
+    pw_label = gsub("path:", "", pw_name)
+  )%>%group_by(comparison)%>%slice_min(p_value, n = 10,with_ties = FALSE)%>%ungroup()
+  
+  
+  print(
+  # Plot
+ggplot(df, aes(x = pw_freq, y = reorder(pw_label, p_adjusted))) +
+  geom_point(aes(size = pw_membership, color = neg_log10_p)) +
+  scale_color_gradient(low = "blue", high = "red", name = "-log10(p-value)") +
+  scale_size(range = c(3, 10), name = "Pathway membership") +
+  facet_wrap(comparison~.,ncol=9)+
+  theme_minimal() +
+  labs(
+    title = "Significant Pathways (ORA)",
+    x = "Pathway Frequency",
+    y = "KEGG Pathway"
+  )
+)
+}
+
+pw_combined=do.call(rbind,lapply(names(pw_mems),function(x){
+temp=pw_mems[[x]]
+temp$comparison=x
+temp
+}))
+
+ora_plot_facet(pw_combined)
+
+```

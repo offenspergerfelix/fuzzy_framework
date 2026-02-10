@@ -1,0 +1,86 @@
+---
+title: "Untitled"
+author: "Felix Offensperger"
+date: "2024-07-26"
+output: html_document
+---
+
+```{r}
+source("../Fuzzifier_tidyverse/fuzzifier.R")
+library(tidyverse)
+library(ggridges)
+
+mirna= readr::read_tsv("data/miRNA.tsv")
+rna=readr::read_tsv("data/RNA.tsv")
+
+mapping= readr::read_tsv("data/mapping.tsv")
+
+mapping_mirna= readr::read_tsv("data/miRNA_metadata.tsv")
+mapping_rna= readr::read_tsv("data/RNA_metadata.tsv")
+
+
+mirna_long=mirna %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+mirna_long$count=log2(mirna_long$count+1)
+
+```
+
+
+```{r}
+build_longlog2zscores=function(df){
+  df_long=df %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+  df_long$count=log2(df_long$count+1)
+  df_long <- df_long %>% 
+    group_by(id) %>% 
+    mutate(z_score = scale(count)) %>%
+    ungroup()
+  df_long$z_score=as.numeric(unlist(df_long$z_score))
+  
+  return(df_long)
+}
+
+
+
+mirna_long=build_longlog2zscores(mirna)
+```
+
+
+
+
+```{r}
+
+
+rna_long=build_longlog2zscores(rna)
+
+
+```
+
+
+
+
+```{r}
+# Using Fuzzifier_tidyverse::fuzzify_data from fuzzifier.R
+```
+
+
+```{r}
+
+fc_tri_params=list(c(-1,-.5,0),c(-.5,0,.5),c(0,.5,1))
+fc_tri=generate_fuzzy_concepts(params=fc_tri_params ,interval=seq(-1,1,by=0.1), names = c("LOW","MEDIUM","HIGH"))
+fv_rna_tri=fuzzify_data(rna_long,params=fc_tri_params,type="tri",names=c("LOW","MEDIUM","HIGH"),col_value="z_score",col_features="id",col_sample="sample",col_condition=NULL)
+
+     
+head(fv_rna_tri)
+tail(fv_rna_tri)
+
+```
+
+
+```{r}
+
+fv_mirna_tri=fuzzify_data(mirna_long,params=fc_tri_params,type="tri",names=c("LOW","MEDIUM","HIGH"),col_value="z_score",col_features="id",col_sample="sample",col_condition=NULL)
+
+     
+head(fv_mirna_tri)
+tail(fv_mirna_tri)
+
+```

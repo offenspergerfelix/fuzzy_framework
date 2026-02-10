@@ -1,0 +1,112 @@
+```{r}
+
+feature_counts1=filtered_fuzzy_values_condition %>% filter((up+UP)>0.5)%>%group_by(features) %>%  summarise(count = n())
+feature_count2=filtered_fuzzy_values_condition %>% filter((down+DOWN)>0.5)%>%group_by(features) %>%  summarise(count = n())
+
+features_unique=union(feature_counts1$features[feature_counts1$count==1],feature_count2$features[feature_count2$count==1])
+
+
+
+#%>%group_by(features)%>%summarise(n=n(),.groups = "keep")
+unique_features=filtered_fuzzy_values_condition%>%filter(features %in% features_unique)
+
+
+annotated_unique_networks=sapply(conditions,function(c){
+  
+  filtered_values=unique_features%>%filter(condition == c)
+  network=mirtarbasegene%>%filter(miRNA %in% filtered_values$features & Target %in% filtered_values$features)
+
+ if(nrow(network)>0)return(annotate_network(network,filtered_values,"~/jupyterlab/Fuzzifier_tidyverse/example_files/rules5x5/"))
+
+ 
+},simplify = FALSE,USE.NAMES = TRUE)
+
+
+
+plot_annotated_network(annotated_unique_networks[["BRCA"]],fuzzy_values_condition%>%filter(condition == "BRCA"),name="Unique regulatory network of BRCA",edge_color_dict=c("suppressor"="red"),filter_score=.75,
+                      save="./figures/BRCA_network_DE_unique.png",width=12,height=6,layout="kk")
+
+
+```
+
+```{r}
+network_diff=data.frame(matrix(nrow=3,ncol=3))
+network_diff[1,]=c("hsa-mir-151b","SPEF1","suppressor")
+network_diff[2,]=c("hsa-mir-190b","IGF1","suppressor")
+network_diff[3,]=c("hsa-mir-190b","PM20D2","suppressor")
+
+annotated_diff=sapply(conditions,function(c){
+  
+ filtered_values=fuzzy_values_condition%>%filter(condition == c)
+ network=network_diff
+ if(nrow(network)>0)return(annotate_network(network,filtered_values,"~/jupyterlab/Fuzzifier_tidyverse/example_files/rules5x5/"))
+
+ 
+},simplify = FALSE,USE.NAMES = TRUE)
+
+
+plot_annotated_network(annotated_diff[["BRCA"]],fuzzy_values_condition%>%filter(condition == "BRCA"),name="Unique regulatory network of BRCA",edge_color_dict=c("suppressor"="red"),filter_score=1,
+                      save="./figures/BRCA_network_DE_unique.png",width=10,height=6,layout="kk")
+
+```
+
+
+
+
+
+```
+
+    library("igraph") 
+    library(ggraph)
+
+    nedges=nrow(detailed_edges)
+    detailed_edges=detailed_edges%>%filter(score>=filter_score)
+    fedges=nrow(detailed_edges)/nedges
+
+
+
+    fuzzy_values_net=fuzzy_values[fuzzy_values$features%in%detailed_edges$FROM |fuzzy_values$features%in%detailed_edges$TO ,]
+    fuzzy_values_net$condition=NULL
+    net=graph_from_data_frame(d=detailed_edges,v=fuzzy_values_net)
+
+    E(net)$width <- E(net)$score  +0.1
+
+
+    ncolors=100
+
+    cat_per_class=ncolors/(length(classes)-1)
+    breaks_per_class=cat_per_class*(0:(length(classes)-1))
+    score=rep(0,length(V(net)$name))
+
+    SelectVAttr = function(graph, aName) {
+        NamePattern = paste0("^", aName, "$")
+        Index = grep(NamePattern, names(vertex_attr(graph)))
+        vertex_attr(graph)[[Index]]
+    }
+    for(i in 1:length(classes)){
+    score=score+SelectVAttr(net, classes[i])*(breaks_per_class[i])
+    }
+
+    V(net)$color=score
+
+
+
+    gg=ggraph(net, layout) +
+    ggtitle(paste(name,"\nshown edges:",round(fedges,2))) + 
+    geom_edge_link(aes(color = TYPE) ,
+                    arrow = arrow(
+        length = unit(2, "mm")
+        ),
+        end_cap = circle(10, "mm"),
+        start_cap = circle(10, "mm")) +
+    geom_label(aes(x=(xend+x)/2, y = (yend+y)/2, label=TYPE,fill=score),size=3, get_edges()) +
+    geom_node_point(aes(color=(color)),size=15) +
+    geom_node_text(aes(label = name), size = 4,color="azure4",fontface="bold", repel = FALSE) +
+    scale_colour_gradient2(low = "darkblue", mid = "white", high = "darkred", midpoint = 50, limits = c(0, 100),breaks=breaks_per_class,labels=classes)+
+        scale_fill_binned(low = "white",high = "darkred",na.value = "grey50",limits = c(0, 1))  +
+    theme_graph()
+
+    if(!is.null(save))ggsave(save,plot=gg,width=width,height=height)
+    print(gg)
+
+```

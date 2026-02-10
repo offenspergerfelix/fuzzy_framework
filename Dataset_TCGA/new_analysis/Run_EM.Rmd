@@ -1,0 +1,860 @@
+---
+title: "Untitled"
+author: "Felix Offensperger"
+date: "2025-02-17"
+output: html_document
+---
+
+
+
+# Chapter Read in functions
+
+
+```{r}
+library(ceRNAnetsim)
+data ("mirtarbasegene")
+mirtarbasegene$miRNA=gsub("miR","mir",mirtarbasegene$miRNA)
+mirtarbasegene$Type="suppressor"
+names(mirtarbasegene)=c("FROM","TO","TYPE")
+
+
+```
+
+
+
+```{r }
+library(tidyverse)
+ROOT <- normalizePath(file.path("..", ".."), mustWork = FALSE)
+rel_path <- function(...) file.path(ROOT, ...)
+
+PNFL_PATH <- rel_path("Fuzzifier_tidyverse", "pnfl.R")
+RULES_DIR <- rel_path("Fuzzifier_tidyverse", "example_files", "rules5x5")
+OUT_DIR <- rel_path("Dataset_Dataset_TCGA", "new_analysis", "figures")
+
+if (!file.exists(PNFL_PATH)) stop("Missing pnfl: ", PNFL_PATH)
+dir.create(OUT_DIR, showWarnings = FALSE, recursive = TRUE)
+
+source(PNFL_PATH)
+
+
+mirna= readr::read_tsv("./fuzzy_values_miRNA.tsv")
+rna= readr::read_tsv("./fuzzy_values_RNA.tsv")
+
+
+mapping= readr::read_tsv("./mapping.tsv")
+
+mapping=mapping%>%select(project,id)%>%rename(condition=project)
+head(mapping)
+
+rules=RULES_DIR
+
+
+```
+
+
+
+
+# Chapter single run
+
+
+
+```{r}
+em_results=run_em(mirna,rna,mapping,mirtarbasegene,directory_rules=rules,cutoff_diff = 0.05)
+
+```
+
+
+
+```{r}
+
+
+df=em_results$networks$regulators
+
+
+upset_list <- df %>%
+  group_by(condition) %>%
+  summarise(features = list(features), .groups = "drop") %>%
+  pull(features) %>%
+  setNames(df$condition %>% unique())
+UpSetR::upset(UpSetR::fromList(upset_list), order.by = "freq",nsets = length(unique(barplot_data$condition)))
+grid.text("Selected regulator (with overlap)", x = 0.5, y = 0.95, gp = gpar(fontsize = 14, fontface = "bold"))
+
+
+df=em_results$networks$targets
+
+
+upset_list <- df %>%
+  group_by(condition) %>%
+  summarise(features = list(features), .groups = "drop") %>%
+  pull(features) %>%
+  setNames(df$condition %>% unique())
+UpSetR::upset(UpSetR::fromList(upset_list), order.by = "freq",nsets = length(unique(barplot_data$condition)))
+grid.text("Selected targets (with overlap)", x = 0.5, y = 0.95, gp = gpar(fontsize = 14, fontface = "bold"))
+
+
+
+network_data <- em_results$networks$network
+
+network_data <- network_data %>%
+  mutate(edge = paste(FROM, TO))
+
+upset_list <- network_data %>%
+  group_by(network) %>%
+  summarise(features = list(edge), .groups = "drop") %>%
+  pull(features) %>%
+  setNames(df$condition %>% unique())
+UpSetR::upset(UpSetR::fromList(upset_list), order.by = "freq",nsets = length(unique(barplot_data$condition)))
+grid.text("Selected edges (with overlap)", x = 0.5, y = 0.95, gp = gpar(fontsize = 14, fontface = "bold"))
+
+```
+
+```{r}
+library(dplyr)
+library(ggplot2)
+library(reshape2)
+
+# Extract network data
+network_data <- em_results$networks$network
+
+# Ensure required columns exist
+stopifnot(all(c("network", "FROM", "TO") %in% colnames(network_data)))
+
+# Create a unique edge label
+network_data <- network_data %>%
+  mutate(edge = paste(FROM, TO)) %>%
+  select(network, edge)
+
+# Convert to binary presence matrix
+network_matrix <- as.data.frame.matrix(table(network_data$edge, network_data$network))
+
+# Order edges based on clustering (same as before)
+row_dist <- dist(network_matrix, method = "binary")  # Jaccard distance
+row_clust <- hclust(row_dist, method = "average")  # Agglomerative clustering
+ordered_edges <- rownames(network_matrix)[row_clust$order]
+
+# Order networks (columns) based on their first appearance in the original dataset
+ordered_networks <- unique(network_data$network)
+
+# Convert to long format for ggplot2
+network_long <- network_matrix %>%
+  as.data.frame() %>%
+  mutate(edge = rownames(.)) %>%
+  melt(id.vars = "edge", variable.name = "network", value.name = "presence")
+
+# Set factor levels to ensure correct ordering
+network_long$edge <- factor(network_long$edge, levels = ordered_edges)
+network_long$network <- factor(network_long$network, levels = ordered_networks[c(1,2,5,7,9,8,6,3,4)] ) # Order columns as they appear in `network_data`
+
+# Plot heatmap with proper column order
+ggplot(network_long, aes(x = network, y = edge, fill = as.factor(presence))) +
+  geom_tile(alpha = 0.8) +  # Adjust transparency to show overlaps
+  scale_fill_manual(values = c("0" = "white", "1" = "blue")) +  # Define discrete colors
+  theme_minimal() +
+  labs(title = "Edge Overlap Across Networks",
+       x = "Network",
+       y = paste0("Edges (n=",length(unique(network_long$edge)),")"),
+       fill = "Presence") +
+  theme(axis.text.y = element_blank(),  # Hide y labels for dense plots
+        axis.ticks.y = element_blank(),
+        axis.text.x = element_text(angle = 45, hjust = 1))
+
+```
+
+
+
+```{r}
+
+library(dplyr)
+library(rsample)
+
+stratified_cv <- function(data, condition_col = "condition", sample_col = "sample", folds = 5) {
+  # Ensure the necessary columns exist
+  stopifnot(all(c(condition_col, sample_col) %in% colnames(data)))
+
+  # Create stratified cross-validation splits
+  cv_splits <- vfold_cv(data, v = folds, strata = !!sym(condition_col))
+
+  # Extract folds with sample identifiers
+  cv_folds <- cv_splits %>%
+    mutate(
+      train_samples = map(splits, ~ analysis(.x) %>% pull(!!sym(sample_col))),
+      test_samples = map(splits, ~ assessment(.x) %>% pull(!!sym(sample_col)))
+    ) %>%
+    select(id, train_samples, test_samples)
+
+  return(cv_folds)
+}
+
+library(dplyr)
+
+compare_networks_by_condition <- function(network1, network2) {
+  # Ensure required columns exist
+  required_cols <- c("network", "FROM", "TO", "TYPE")
+  stopifnot(all(required_cols %in% names(network1)))
+  stopifnot(all(required_cols %in% names(network2)))
+
+  # Add a source column to track origin
+  network1 <- network1 %>% mutate(source = "Network1")
+  network2 <- network2 %>% mutate(source = "Network2")
+
+  # Combine both networks
+  combined <- bind_rows(network1, network2) %>%
+    group_by(network, FROM, TO, TYPE) %>%
+    summarize(count = n(), sources = paste(unique(source), collapse = ", "), .groups = "drop")
+
+  # Categorize edges for each condition
+  comparison <- combined %>%
+    mutate(category = case_when(
+      count == 2 ~ "Common",
+      sources == "Network1" ~ "Unique to Network1",
+      sources == "Network2" ~ "Unique to Network2"
+    ))
+
+  return(comparison)
+}
+
+```
+# Chapter cross validation
+
+
+```{r}
+set.seed(42)  # For reproducibility
+
+folds=stratified_cv(mapping,sample_col ="id")
+
+
+
+fold_results=parallel::mclapply(1:nrow(folds),function(i){
+  print(paste("######## start fold",i, "########"))
+  
+  run_mapping=mapping%>%filter(id %in% folds$train_samples[[i]])
+ run_mirna=mirna%>%filter(sample %in% run_mapping$id)
+ run_rna=rna%>%filter(sample %in% run_mapping$id)
+ 
+  training_results=run_em(run_mirna,run_rna,run_mapping,mirtarbasegene,directory_rules=rules)
+
+    
+  test_mapping=mapping%>%filter(id %in% folds$test_samples[[i]])
+ test_mirna=mirna%>%filter(sample %in% test_mapping$id)
+ test_rna=rna%>%filter(sample %in% test_mapping$id)
+ 
+ 
+ 
+ test_results=assign_to_best_network(fuzzy_values_regulator=test_mirna,fuzzy_values_target=test_rna,mapping=test_mapping,context_networks=training_results$networks,directory_rules=rules ,make_plots=TRUE,iteration="eval")
+ 
+ 
+ return(list(train=training_results,test=test_results))
+ 
+}, mc.cores = 5)
+
+
+```
+
+
+```{r}
+
+trained_networks=lapply(1:length(fold_results),function(x){
+  temp=fold_results[[x]]$train$networks$network
+  temp$run=x
+  temp
+})
+trained_networks=do.call(rbind,trained_networks)
+fold_summary=trained_networks%>%
+    group_by(network, FROM, TO, TYPE) %>%
+    summarize(count = n(), sources = paste(unique(run), collapse = ", "), .groups = "drop")
+
+# Compute counts per category and total per network
+fold_summary <- fold_summary %>%
+  group_by(network, count) %>%
+  summarise(n = n(), .groups = "keep") %>%
+  group_by(network) %>%
+  mutate(
+    percent = (n / sum(n)) * 100,  # Compute percentage
+    is_max = n == max(n)  # Identify the largest category
+  )
+
+
+
+
+ggplot(fold_summary, aes(x = network, y = n, fill = as.factor(count))) +
+  geom_bar(stat = "identity") +
+  geom_text(
+    data = fold_summary %>% filter(is_max),  # Keep only the max category per network
+    aes(label = paste0(round(percent, 1), "%")),
+    position = position_stack(vjust = 0.5),
+    color = "white",
+    size = 4
+  ) +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) +
+  labs(x = "Network", y = "Count", fill = "Number of runs") +
+  ggtitle("Consistency of the called edges in CV")
+```
+
+
+```{r}
+
+test_labels=lapply(1:length(fold_results),function(x){
+  temp=fold_results[[x]]$test$new_mapping
+  temp$run=x
+  temp
+})
+
+test_labels=do.call(rbind,test_labels)%>%select(id,network,run)
+
+test_labels=test_labels%>%left_join(mapping,by = c("id" = "id"))
+
+
+
+# Compute accuracy per condition and run
+metrics_per_condition_run <- test_labels %>%
+  mutate(correct = if_else(network == condition, 1, 0)) %>%  # True if network matches condition
+  group_by(condition, run) %>%
+  summarise(
+    accuracy = mean(correct),  # Accuracy: Correct predictions / Total per run
+    total_samples = n(),
+    .groups = "drop"
+  )
+
+# Compute overall accuracy per run
+overall_metrics_per_run <- test_labels %>%
+  mutate(correct = if_else(network == condition, 1, 0)) %>%
+  group_by(run) %>%
+  summarise(
+    accuracy = mean(correct),
+    total_samples = n(),
+    condition = "Overall",  # Mark as combined
+    .groups = "drop"
+  )
+
+# Combine per-condition and overall metrics
+final_metrics <- bind_rows(metrics_per_condition_run, overall_metrics_per_run)
+
+print(final_metrics)
+ggplot(final_metrics, aes(x = condition, y = accuracy)) +
+  geom_boxplot() +  # Boxplot with red outliers
+  geom_point(width = 0.2, alpha = 0.5, color = "blue") +  # Add jittered points for visibility
+  labs(title = "Accuracy Distribution per Condition",
+       x = "Condition",
+       y = "Accuracy") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) + # Rotate x-axis labels for readability
+ylim(0,1)
+
+
+
+metrics_total <- test_labels %>%
+  mutate(total="total",correct = if_else(network == condition, 1, 0)) %>%  # True if network matches condition
+  group_by(total) %>%
+  summarise(
+    accuracy = mean(correct),  # Accuracy: Correct predictions / Total per run
+    total_samples = n(),
+    .groups = "drop"
+  )
+
+```
+
+# Chapter random sampling
+
+```{r}
+
+swap_labels <- function(mapping, proportion) {
+    # Get unique conditions
+    unique_conditions <- unique(mapping$condition)
+
+    # Create a copy of the mapping to modify
+    mapping2 <- mapping
+
+    # For each unique condition
+    for (current_condition in unique_conditions) {
+        # Identify rows with the current condition
+        rows_with_condition <- which(mapping$condition == current_condition)
+
+        # Determine the number of labels to swap for this condition
+        num_to_swap <- floor(length(rows_with_condition) * proportion)
+
+        # Randomly select rows to swap
+        rows_to_swap <- sample(rows_with_condition, num_to_swap)
+
+        # Change the condition to a random other condition
+        other_conditions <- unique_conditions[unique_conditions != current_condition]
+        if (length(other_conditions) > 0) {
+            for (i in rows_to_swap) {
+                new_condition <- sample(other_conditions, 1)
+                mapping2$condition[i] <- new_condition
+            }
+        }
+    }
+
+    return(mapping2)
+}
+
+set.seed(123)  # For reproducibility
+random_mapping=lapply(c(0:10)*0.1,function(x)swap_labels(mapping,x))
+#parallel::mc
+#
+random_results=parallel::mclapply(1:length(random_mapping),function(i){
+  print(paste("######## start random",i, "########"))
+  
+  run_mapping=random_mapping[[i]]
+  run_mirna=mirna%>%filter(sample %in% run_mapping$id)
+  run_rna=rna%>%filter(sample %in% run_mapping$id)
+ 
+  training_results=run_em(run_mirna,run_rna,run_mapping,mirtarbasegene,directory_rules=rules,make_plots=FALSE,max_iter = 200)
+
+  return(training_results)
+ 
+}, mc.cores = 5)
+
+```
+
+
+```{r}
+sampling_runs=do.call(rbind,lapply(1:length(random_results),function(x){
+  temp=random_results[[x]]$stats
+  temp$run=x
+  temp$factor_random=(x-1)*0.1
+  temp
+}))
+
+
+ggplot(sampling_runs,aes(x=iteration,y=label_diff,color=as.factor(factor_random)))+geom_point()+geom_line()
+ggplot(sampling_runs,aes(x=iteration,y=score,color=as.factor(factor_random)))+geom_point()+geom_line()
+ggplot(sampling_runs,aes(x=iteration,y=n_edges,color=as.factor(factor_random)))+geom_point()+geom_line()
+
+```
+
+
+
+```{r}
+
+
+random_runs_mapping=do.call(rbind,lapply(1:length(random_results),function(x){
+  temp=random_results[[x]]$mapping
+  temp=temp%>%left_join(mapping,by=c("id"="id"),suffix = c(".pred",".true"))
+  temp$run=x
+  temp$factor_random=(x-1)*0.1
+  temp
+}))
+
+
+
+
+random_runs_m = random_runs_mapping%>%group_by(condition.pred,condition.true,factor_random)%>%summarise(count=n())
+random_runs_m_scaled = random_runs_m  %>% group_by(condition.true,factor_random) %>% mutate(count = count / sum(count))
+
+            ggplot(random_runs_m_scaled, aes(x = condition.true, y = condition.pred, fill = count)) +
+            geom_tile() + 
+            theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) +
+              facet_wrap(.~factor_random,ncol=5)+
+            ggtitle(paste("True labels over the assignment with random labels "))
+
+    
+
+
+# Ensure required columns exist
+
+library(dplyr)
+library(ggplot2)
+
+
+network_data =do.call(rbind,lapply(1:length(random_results),function(x){
+  temp=random_results[[x]]$networks$network
+  temp$run=x
+  temp$factor_random=(x-1)*0.1
+  temp
+}))
+
+stopifnot(all(c("network", "FROM", "TO") %in% colnames(network_data)))
+
+# Create a unique edge label
+network_data <- network_data %>%
+  mutate(edge = paste(FROM, TO)) %>%
+  select(network, edge, factor_random)
+
+# Convert to binary presence matrix
+network_matrix <- as.data.frame(table(network_data$edge, network_data$network, network_data$factor_random))
+names(network_matrix) <- c("edge", "network", "factor_random", "presence")
+
+# Convert to a wide format for clustering
+wide_matrix <- reshape2::dcast(network_matrix, edge ~ network + factor_random, value.var = "presence", fill = 0)
+
+# Extract row names and remove the first column (edges) for clustering
+rownames(wide_matrix) <- wide_matrix$edge
+wide_matrix <- wide_matrix[, -1]
+
+# Perform hierarchical clustering on edges
+row_dist <- dist(wide_matrix, method = "binary")  # Use Jaccard distance for binary data
+row_clust <- hclust(row_dist, method = "average")  # Hierarchical clustering
+
+# Reorder edges based on clustering
+ordered_edges <- rownames(wide_matrix)[row_clust$order]
+
+# Apply the new order to the ggplot2 dataframe
+network_matrix$edge <- factor(network_matrix$edge, levels = ordered_edges)
+network_matrix$network <- factor(network_matrix$network, levels = unique(network_matrix$network)[c(1,4,5,9,6,8,3,2,7)])
+unique(network_matrix$network)
+# Plot heatmap with clustering
+ggplot(network_matrix, aes(x = network, y = edge, fill = as.factor(presence))) +
+  geom_tile(alpha = 0.8) +  
+  scale_fill_manual(values = c("0" = "white", "1" = "blue")) +  
+  theme_minimal() +
+  labs(title = "Clustered Edge Overlap Across Networks",
+       x = "Network",
+       y = paste0("Edges (n=", length(unique(network_matrix$edge)), ")"),
+       fill = "Presence") +
+  theme(axis.text.y = element_blank(),  
+        axis.ticks.y = element_blank(),
+        axis.text.x = element_text(angle = 90, hjust = 1)) +
+  facet_wrap(~factor_random,ncol =5)
+
+
+```
+
+
+
+
+```{r}
+
+network_data=do.call(rbind,lapply(1:length(random_results),function(x){
+  temp=random_results[[x]]$networks$network
+  temp$run=x
+  temp$factor_random=(x-1)*0.1
+  temp
+}))
+
+library(dplyr)
+library(ggplot2)
+library(RColorBrewer)
+
+# Create a unique edge label
+network_data <- network_data %>%
+  mutate(edge = paste(FROM, TO)) %>%
+  select(run, network, edge) %>%
+  mutate(run = as.character(run), network = as.character(network), edge = as.character(edge))  # Ensure consistent types
+
+# Extract edges from Run 1 as reference
+ref_edges <- network_data %>%
+  filter(run == "1") %>%
+  select(network, edge) %>%
+  rename(ref_network = network)  # Rename for clarity
+
+# Compare edges in other runs and calculate frequency of matches across runs
+edge_comparison <- network_data %>%
+  #filter(run != "1") %>%
+  inner_join(ref_edges, by = "edge") %>%  # Match edges to reference networks
+  mutate(match = "Found in Other Run") %>%
+  group_by(edge, ref_network) %>%
+  summarise(consistency = n(), .groups = "drop") %>%  # Count how many runs each edge is found in
+  left_join(network_data %>%
+              #filter(run != "1") %>%
+              inner_join(ref_edges, by = "edge") %>%
+              select(run, edge, network, ref_network) %>%
+              mutate(match = "Found in Other Run"), by = "edge") %>%
+  arrange(desc(consistency))  # Sort by consistency (descending)
+
+# Add a column indicating whether the edge is the same as in ref_network
+edge_comparison <- edge_comparison %>%
+  mutate(edge_order = ifelse(network == ref_network.x, 1, 2)) %>%
+  arrange(ref_network.x, edge_order,desc(consistency))  # Reorder with matching edges on top
+
+# Plot: Facet by Run 1 Networks, Color by Assigned Network in Other Runs
+ggplot(edge_comparison, aes(x = as.numeric(run), y = reorder(edge, edge_order), fill = network)) +
+  geom_tile() +  # Heatmap-style presence indicator
+  facet_wrap(~ ref_network.x, scales = "free_y") +  # Facet by Run 1 Networks
+  scale_fill_manual(values = brewer.pal(9, "Paired")) +  # Assign colors to networks
+  theme_minimal() +
+  labs(title = "Edge Presence Across Runs (Compared to Run 1)",
+       x = "Run",
+       y = "Edges from Run 1 (Sorted by Consistency)",
+       fill = "Assigned Network") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), 
+        axis.text.y = element_blank(),  
+        axis.ticks.y = element_blank())
+
+
+```
+
+
+
+
+
+# Chapter parameter grid
+
+
+
+
+
+```{r}
+
+#cutoff_feature=0.66,cutoff_network=0.8,weights=c(0.5,0.25,0.25)
+run_complete_cv=function(cfeature=0.66,cnetwork=0.8,weights=c(0.5,0.25,0.25)){
+
+set.seed(42)  # For reproducibility
+
+folds=stratified_cv(mapping,sample_col ="id")
+
+
+
+fold_results=parallel::mclapply(1:nrow(folds),function(i){
+  print(paste("######## start fold",i, "########"))
+  
+  run_mapping=mapping%>%filter(id %in% folds$train_samples[[i]])
+ run_mirna=mirna%>%filter(sample %in% run_mapping$id)
+ run_rna=rna%>%filter(sample %in% run_mapping$id)
+ 
+  training_results=run_em(run_mirna,run_rna,run_mapping,mirtarbasegene,directory_rules=rules,cutoff_feature = cfeature,cutoff_network=cnetwork,weights=weights)
+
+    
+  test_mapping=mapping%>%filter(id %in% folds$test_samples[[i]])
+ test_mirna=mirna%>%filter(sample %in% test_mapping$id)
+ test_rna=rna%>%filter(sample %in% test_mapping$id)
+ 
+ 
+ 
+ test_results=assign_to_best_network(fuzzy_values_regulator=test_mirna,fuzzy_values_target=test_rna,mapping=test_mapping,context_networks=training_results$networks,directory_rules=rules ,make_plots=TRUE,iteration="eval",weights=weights)
+ 
+ 
+ return(list(train=training_results,test=test_results))
+ 
+}, mc.cores = 5)
+
+
+
+train_networks=do.call(rbind,lapply(1:length(fold_results),function(x){
+  temp=fold_results[[x]]$train$networks$network
+  temp=temp%>%group_by(network)%>% summarise(trained_network_size=n())
+  temp$run=x
+  temp
+}))
+
+
+
+test_labels=lapply(1:length(fold_results),function(x){
+  temp=fold_results[[x]]$test$new_mapping
+  temp$run=x
+  temp
+})
+
+test_labels=do.call(rbind,test_labels)%>%select(id,network,run)
+
+test_labels=test_labels%>%left_join(mapping,by = c("id" = "id"))
+
+
+
+# Compute accuracy per condition and run
+metrics_per_condition_run <- test_labels %>%
+  mutate(correct = if_else(network == condition, 1, 0)) %>%  # True if network matches condition
+  group_by(condition, run) %>%
+  summarise(
+    accuracy = mean(correct),  # Accuracy: Correct predictions / Total per run
+    total_samples = n(),
+    .groups = "drop"
+  )
+metrics_per_condition_run=metrics_per_condition_run%>%left_join(train_networks,by = c("condition" = "network","run"="run"))
+
+# Compute overall accuracy per run
+overall_metrics_per_run <- test_labels %>%
+  mutate(correct = if_else(network == condition, 1, 0)) %>%
+  group_by(run) %>%
+  summarise(
+    accuracy = mean(correct),
+    total_samples = n(),
+    condition = "Overall",  # Mark as combined
+    .groups = "drop"
+  )
+
+overall_metrics_per_run$trained_network_size=NA
+# Combine per-condition and overall metrics
+final_metrics <- bind_rows(metrics_per_condition_run, overall_metrics_per_run)
+
+#print(final_metrics)
+print(
+  ggplot(final_metrics, aes(x = condition, y = accuracy)) +
+  geom_boxplot() +  # Boxplot with red outliers
+  geom_point( alpha = 0.5, color = "blue") +  
+  labs(title = "Accuracy Distribution per Condition",
+       x = "Condition",
+       y = "Accuracy") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) + # Rotate x-axis labels for readability
+ylim(0,1)
+)
+
+
+metrics_total <- test_labels %>%
+  mutate(total="total",correct = if_else(network == condition, 1, 0)) %>%  # True if network matches condition
+  group_by(total) %>%
+  summarise(
+    accuracy = mean(correct),  # Accuracy: Correct predictions / Total per run
+    total_samples = n(),
+    .groups = "drop"
+  )
+metrics_total$run=NA
+metrics_total$trained_network_size=NA
+names(metrics_total)[1]="condition"
+final_metrics=rbind(final_metrics,metrics_total[,names(final_metrics)])
+return(final_metrics)
+}
+
+
+
+grid_search_results=list()
+
+for(cf in seq(0.5,.85,by=0.05)){
+  for(cn in seq(0.5,.9,by=0.05)){
+temp= tryCatch( {
+      start.time <- Sys.time()
+
+              temp=suppressWarnings(
+                run_complete_cv(cfeature = cf,cnetwork = cn)
+              )
+       end.time <- Sys.time()
+        temp$time_calculation=end.time - start.time
+              temp$cutoff_feature=cf
+              temp$cutoff_network=cn
+              temp$weights=paste(w,collapse="_")
+
+              temp
+                
+        }    
+                ,
+        error = function(cond) {
+            message(paste("ERROR in ",cf,cn))
+            NA
+        }
+)
+
+grid_search_results[[paste(cf,cn,sep="_")]]=temp
+  }
+}
+
+
+
+test_weights=list(c(1,0,0),c(0,1,0),c(0,0,1),
+               c(0.5,0.5,0),c(0.5,0,0.5),c(0,0.5,0.5),
+               c(0.33,0.33,0.33),
+               c(0.5,0.25,0.25),c(0.25,0.5,0.25),c(0.25,0.25,0.5))
+weight_search_results=list()
+
+
+
+for(w in test_weights){
+temp= tryCatch( {
+      start.time <- Sys.time()
+
+              temp=suppressWarnings(
+                run_complete_cv(weights=w)
+              )
+       end.time <- Sys.time()
+        temp$time_calculation=end.time - start.time
+              temp$cutoff_feature=cf
+              temp$cutoff_network=cn
+              temp$weights=paste(w,collapse="_")
+
+              temp
+                
+        }    
+                ,
+        error = function(cond) {
+            message(paste("ERROR in ",w))
+            NA
+        }
+)
+
+weight_search_results[[paste(w,collapse="_")]]=temp
+}
+
+
+```
+
+
+```{r}
+weight_search_results=lapply(names(weight_search_results),function(x){
+  temp=weight_search_results[[x]]
+  temp$weights=x
+  temp
+})
+
+grid_results=do.call(rbind,weight_search_results)
+
+library(paletteer)
+
+grid_results$weights=factor(grid_results$weights,levels=unlist(lapply(test_weights,function(w)paste(w,collapse="_"))))
+ggplot(grid_results%>%filter(condition=="total"),aes(x=reorder(weights,-accuracy),y=accuracy))+geom_bar(stat="identity",fill="blue")+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))+
+  ggtitle("Effect of cutoffs on the CV accuracy")
+
+ggsave(file.path(OUT_DIR, "weights_cv_accuarcy.pdf"), width = 10, height = 10)
+
+ggplot(grid_results%>%filter(condition=="total"),aes(x=weights,y=time_calculation))+geom_bar(stat="identity",fill="blue")+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))+
+  ggtitle("Time for the CV for different weights")
+
+
+ggplot(grid_results%>%filter(condition!="total"),aes(x=condition, y=accuracy))+geom_boxplot()+facet_wrap(weights~.,ncol=2)+ ggtitle("Detailed effect of cutoffs on the CV accuracy")
+
+ggsave(file.path(OUT_DIR, "detailedweights_cv_accuarcy.pdf"), width = 10, height = 20)
+       
+       
+       
+```
+
+```{r}
+grid_results=do.call(rbind,grid_search_results)
+grid_results$cutoff_network=as.factor(grid_results$cutoff_network)
+
+library(paletteer)
+
+ggplot(grid_results%>%filter(condition=="total"),aes(x=cutoff_feature,y=cutoff_network,fill=accuracy))+geom_tile()+
+  ggtitle("Effect of cutoffs on the CV accuracy") + scale_fill_paletteer_c("ggthemes::Red-Green Diverging") 
+
+ggsave(file.path(OUT_DIR, "parameter_cv_accuarcy.pdf"), width = 10, height = 10)
+
+
+ggplot(grid_results%>%filter(condition!="total"),aes(x=cutoff_network, y=accuracy,group=paste(cutoff_feature,cutoff_network),fill=as.factor(cutoff_network) ))+geom_boxplot()+facet_wrap(condition~.,ncol=2)+ ggtitle("Detailed effect of cutoffs on the CV accuracy")
+
+ggsave(file.path(OUT_DIR, "detailedparameter_cv_accuarcy.pdf"), width = 10, height = 20)
+       
+       
+
+ggplot(grid_results%>%filter(condition=="total"),aes(x=cutoff_feature, y=as.numeric(time_calculation),color=cutoff_network ))+geom_line()+ ggtitle("Effect of cutoffs on the CV time")+ylab("time in mins (log10)")+ scale_y_continuous(trans='log10')
+
+ggsave(file.path(OUT_DIR, "detailedparameter_cv_time.pdf"), width = 5, height = 5)
+
+
+```
+
+
+
+
+
+```{r}
+set.seed(42)  # For reproducibility
+
+folds=stratified_cv(mapping,sample_col ="id")
+
+
+
+fold_results=lapply(1:nrow(folds),function(i){
+  print(paste("######## start fold",i, "########"))
+  
+  run_mapping=mapping%>%filter(id %in% folds$train_samples[[i]])
+ run_mirna=mirna%>%filter(sample %in% run_mapping$id)
+ run_rna=rna%>%filter(sample %in% run_mapping$id)
+ 
+  training_results=run_em(run_mirna,run_rna,run_mapping,mirtarbasegene,directory_rules=rules,cutoff_feature = 0.85,cutoff_network=0.8,weights=c(0.25,0.25,0.5))
+
+    
+  test_mapping=mapping%>%filter(id %in% folds$test_samples[[i]])
+ test_mirna=mirna%>%filter(sample %in% test_mapping$id)
+ test_rna=rna%>%filter(sample %in% test_mapping$id)
+ 
+ 
+ 
+ test_results=assign_to_best_network(fuzzy_values_regulator=test_mirna,fuzzy_values_target=test_rna,mapping=test_mapping,context_networks=training_results$networks,directory_rules=rules ,make_plots=TRUE,iteration="eval",weights=c(0.25,0.25,0.5))
+ 
+ 
+ return(list(train=training_results,test=test_results))
+ 
+})
+
+
+```

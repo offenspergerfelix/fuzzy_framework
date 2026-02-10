@@ -1,0 +1,266 @@
+---
+title: "Compare results"
+output:
+  pdf_document: default
+date: "2022-11-17"
+---
+
+```{r }
+
+
+felix=read.csv2("./V02/out/0_VS_1_table.out",sep="\t")
+felix[,-1]=apply(felix[,-1],2,as.numeric)
+
+
+deseq=read.csv2("./input_alternative/DESeq.out",sep="\t")
+deseq[,-1]=apply(deseq[,-1],2,as.numeric)
+deseq$signif=deseq$ADJ.PVAL<0.05# & abs(deseq$log2FC)>1
+names(deseq)[c(2:4)]=paste0("deseq_",names(deseq)[c(2:4)])
+
+edger=read.csv2("./input_alternative/edgeR.out",sep="\t")
+edger[,-1]=apply(edger[,-1],2,as.numeric)
+edger$signif=edger$ADJ.PVAL<0.05# & abs(edger$log2FC)>1
+names(edger)[c(2:4)]=paste0("edger_",names(edger)[c(2:4)])
+
+merged=merge(deseq,edger,by="GENE.ID") # ,all=TRUE
+merged=merge(merged,felix,by.x="GENE.ID",by.y="ID")
+head(merged)
+```
+
+
+```{r cars}
+merged$felix_inter=abs( merged$INTER_Fuzzyset_1 *(-2)+merged$INTER_Fuzzyset_2 *(-1)+ merged$INTER_Fuzzyset_3 *0+ merged$INTER_Fuzzyset_4 *1+ merged$INTER_Fuzzyset_5 *2 )
+merged$felix_icross=abs( merged$ICROSS_Fuzzyset_1 *(-2)+merged$ICROSS_Fuzzyset_2 *(-1)+ merged$ICROSS_Fuzzyset_3 *0+ merged$ICROSS_Fuzzyset_4 *1+ merged$ICROSS_Fuzzyset_5 *1 )
+merged$felix_intra1=abs( merged$C1_Fuzzyset_1 *(-2)+merged$C1_Fuzzyset_2 *(-1)+ merged$C1_Fuzzyset_3 *0+ merged$C1_Fuzzyset_4 *1+ merged$C1_Fuzzyset_5 *2 )
+merged$felix_intra2=abs( merged$C2_Fuzzyset_1 *(-2)+merged$C2_Fuzzyset_2 *(-1)+ merged$C2_Fuzzyset_3 *0+ merged$C2_Fuzzyset_4 *1+ merged$C2_Fuzzyset_5 *2 )
+library(corrplot)
+
+corrplot( cor(merged[,c("deseq_ADJ.PVAL","edger_ADJ.PVAL","felix_inter","felix_icross","felix_intra1","felix_intra2")]) , method = 'number')
+corrplot( cor(merged[,c("deseq_ADJ.PVAL","edger_ADJ.PVAL",names(felix)[-1])]) , method = 'circle',tl.cex=0.5)
+
+```
+
+
+
+```{r}
+library(ggplot2)
+library(ggpubr)
+
+plot_table=function(summary){
+table_summary=as.data.frame(table(pmin(summary$C1_main_membership,summary$C2_main_membership),summary$ICROSS_main_membership))
+  
+  print(
+    ggplot(table_summary,aes(x=Var1, y=Var2)) +
+      geom_tile(aes(fill=Freq))+
+      geom_text(aes(label = Freq))+
+      xlab("min C1 or C2 membership (3 is most consistent)")+
+      ylab("inter-cross main membership (3 is neutral)")
+  )
+  
+  
+  
+  table_summary=as.data.frame(table(pmin(summary$C1_main_membership,summary$C2_main_membership),summary$INTER_main_membership))
+  
+  print(
+    ggplot(table_summary,aes(x=Var1, y=Var2)) +
+      geom_tile(aes(fill=Freq))+
+      geom_text(aes(label = Freq))+
+      xlab("min C1 or C2 membership (3 is most consistent)")+
+      ylab("inter main membership (3 is neutral)")
+  )
+}
+
+
+plot_table_newcolor=function(summary){
+  table_summary=as.data.frame(table(pmin(summary$C1_main_membership,summary$C2_main_membership),summary$ICROSS_main_membership))
+  #table_summary=apply(table_summary,2,as.factor)
+  #colors=colorRampPalette(c("darkgreen", "lightgreen", "grey", "orange","red"))(5)
+  
+  colormapping=c("darkgreen", "lightgreen", "grey", "orange","red")
+  names(colormapping)=c("1","2","3","4","5")
+  
+  alphamapping=c(0.2, 0.4, 0.8)
+  names(alphamapping)=c("1","2","3")
+  
+    gg1= ggplot(table_summary,aes(x=Var1, y=Var2)) +
+    geom_tile(aes(fill=Var2,alpha=Var1))+
+    geom_text(aes(label = Freq,size=Freq))+#,size=6)+
+    theme(legend.position = "none")+
+    xlab("Consistency")+ scale_x_discrete(limits=c("1","2","3"),labels=c("non-consistent","questionable","consistent"))+
+    ylab("Effect")+ scale_y_discrete(limits=c("1","2","3","4","5"),labels=c("Strong down","Down","Neutral","Up","Strong up"))+
+    scale_fill_manual(values=colormapping)+
+    scale_alpha_manual(values=alphamapping)+
+    scale_size_continuous(range = c(5,7))+
+    theme_classic()+
+    theme(legend.position="none",axis.text.x= element_text(size=12),axis.text.y= element_text(size=12))+
+    ggtitle("FFC REP main membership")
+
+  
+  table_summary=as.data.frame(table(pmin(summary$C1_main_membership,summary$C2_main_membership),summary$INTER_main_membership))
+  
+  gg2= ggplot(table_summary,aes(x=Var1, y=Var2)) +
+    geom_tile(aes(fill=Var2,alpha=Var1))+
+    geom_text(aes(label = Freq,size=Freq))+#,size=6)+
+    theme(legend.position = "none")+
+    xlab("Consistency")+ scale_x_discrete(limits=c("1","2","3"),labels=c("non-consistent","questionable","consistent"))+
+    ylab("Effect")+ scale_y_discrete(limits=c("1","2","3","4","5"),labels=c("Strong down","Down","Neutral","Up","Strong up"))+
+    scale_fill_manual(values=colormapping)+
+    scale_alpha_manual(guide=FALSE,values=alphamapping)+
+    scale_size_continuous(range = c(5,7))+
+    theme_classic()+
+    theme(legend.position="none",axis.text.x= element_text(size=12),axis.text.y= element_text(size=12))+
+    ggtitle("FFC COND main membership")
+  print(ggarrange(gg1,gg2),)
+  
+}
+
+plot_table_newcolor(merged)
+```
+
+```{r}
+
+plot_table_newcolor(merged[merged$deseq_signif==TRUE,])
+plot_table_newcolor(merged[merged$edger_signif==TRUE,])
+
+```
+
+
+
+
+
+
+
+
+```{r}
+
+
+ggplot(merged,aes(x=pmin(C1_Fuzzyset_3,C2_Fuzzyset_3),y=pmax(INTER_Fuzzyset_1,INTER_Fuzzyset_5),color=deseq_signif))+geom_point() +facet_wrap(.~deseq_signif)
+
+ggplot(merged,aes(x=pmin(C1_Fuzzyset_3,C2_Fuzzyset_3),y=pmax(ICROSS_Fuzzyset_2,ICROSS_Fuzzyset_4),color=deseq_signif))+geom_point() +facet_wrap(.~deseq_signif)
+
+ggplot(merged,aes(x=pmin(C1_Fuzzyset_3,C2_Fuzzyset_3),y=ICROSS_Fuzzyset_3,color=deseq_signif))+geom_point() +facet_wrap(.~deseq_signif)
+
+```
+
+
+```{r}
+
+
+
+lmINTER = lm(deseq_ADJ.PVAL~ INTER_Fuzzyset_3 , data = merged) #Create a linear regression with two variables
+summary(lmINTER)
+
+plot(merged$deseq_ADJ.PVAL,lmINTER$fitted.values, pch = 16, col = "blue") #Plot the results
+plot(log10(merged$deseq_ADJ.PVAL),log10(lmINTER$fitted.values), pch = 16, col = "blue") #Plot the results
+
+```
+
+
+```{r}
+
+
+tab=paste(names(felix)[-1],collapse="+")
+
+fm <- as.formula(paste("deseq_ADJ.PVAL", "~", tab, sep=""))
+
+all = lm(fm, data = merged) #Create a linear regression with two variables
+summary(all)
+
+plot(merged$deseq_ADJ.PVAL,all$fitted.values, pch = 16, col = "blue") #Plot the results
+
+
+range01 <- function(x){(x-min(x))/(max(x)-min(x))}
+
+merged$fake_value=range01(all$fitted.values)
+hist(merged$fake_value)
+
+
+ggplot(merged,aes(x=pmin(C1_Fuzzyset_3,C2_Fuzzyset_3),y=fake_value,color=deseq_signif))+geom_point() 
+ggplot(merged,aes(x=pmin(C1_Fuzzyset_3,C2_Fuzzyset_3),y=fake_value,color=deseq_signif))+geom_point() +facet_wrap(.~deseq_signif)
+
+ggplot(merged,aes(x=pmin(C1_Fuzzyset_3,C2_Fuzzyset_3),y=fake_value,color=edger_signif))+geom_point() +facet_wrap(.~edger_signif)
+
+corrplot( cor(merged[,c("deseq_ADJ.PVAL","edger_ADJ.PVAL","fake_value")]) , method = 'number')
+
+```
+
+
+```{r}
+range01 <- function(x){(x-min(x))/(max(x)-min(x))}
+
+result=merged
+result_out=data.frame(GENE.ID=result$GENE.ID,log2FC=merged$FC_mean,ADJ.PVAL=1)
+absfc=abs(result_out$log2FC)
+absfc[is.na(absfc)]=0
+result_out$FC01=range01(absfc)
+
+set_pval=function(bool,num){
+  
+ result_out$ADJ.PVAL[bool]<<- num #- result_out$FC01[bool]*num
+}
+
+set_pval(pmin(result$C1_main_membership,result$C2_main_membership)==3 & result$ICROSS_main_membership %in% c(1,5), 0.001)
+set_pval(pmin(result$C1_main_membership,result$C2_main_membership)==3 & result$ICROSS_main_membership %in% c(2,4), 0.01)
+set_pval(pmin(result$C1_main_membership,result$C2_main_membership)==3 & result$ICROSS_main_membership %in% c(3), 0.5)
+
+set_pval(pmin(result$C1_main_membership,result$C2_main_membership)==2 & result$ICROSS_main_membership %in% c(1,5), 0.01)
+set_pval(pmin(result$C1_main_membership,result$C2_main_membership)==2 & result$ICROSS_main_membership %in% c(2,4), 0.1)
+set_pval(pmin(result$C1_main_membership,result$C2_main_membership)==2 & result$ICROSS_main_membership %in% c(3), 0.7)
+
+set_pval(pmin(result$C1_main_membership,result$C2_main_membership)==1 & result$ICROSS_main_membership %in% c(1,5), 0.1)
+set_pval(pmin(result$C1_main_membership,result$C2_main_membership)==1 & result$ICROSS_main_membership %in% c(2,4), 0.6)
+set_pval(pmin(result$C1_main_membership,result$C2_main_membership)==1 & result$ICROSS_main_membership %in% c(3), 0.99)
+hist(result_out$ADJ.PVAL)
+#result_out$ADJ.PVAL[pmin(result$C1_main_membership,result$C2_main_membership)==3 & result$ICROSS_main_membership %in% c(1,5) ] = 0.001
+#result_out$ADJ.PVAL[pmin(result$C1_main_membership,result$C2_main_membership)==3 & result$ICROSS_main_membership %in% c(3,4) ] = 0.01
+#result_out$ADJ.PVAL[pmin(result$C1_main_membership,result$C2_main_membership)==3 & result$ICROSS_main_membership %in% c(3) ] = 0.5
+
+
+#result_out$ADJ.PVAL[pmin(result$C1_main_membership,result$C2_main_membership)==2 & result$ICROSS_main_membership %in% c(1,5) ] = 0.01
+#result_out$ADJ.PVAL[pmin(result$C1_main_membership,result$C2_main_membership)==2 & result$ICROSS_main_membership %in% c(3,4) ] = 0.05
+#result_out$ADJ.PVAL[pmin(result$C1_main_membership,result$C2_main_membership)==2 & result$ICROSS_main_membership %in% c(3) ] = 0.7
+
+
+
+#result_out$ADJ.PVAL[pmin(result$C1_main_membership,result$C2_main_membership)==1 & result$ICROSS_main_membership %in% c(1,5) ] = 0.1
+#result_out$ADJ.PVAL[pmin(result$C1_main_membership,result$C2_main_membership)==1 & result$ICROSS_main_membership %in% c(3,4) ] = 0.3
+#result_out$ADJ.PVAL[pmin(result$C1_main_membership,result$C2_main_membership)==1 & result$ICROSS_main_membership %in% c(3) ] = 0.9
+
+merged$new_pval=result_out$ADJ.PVAL
+
+ggplot(merged,aes(x=pmin(C1_Fuzzyset_3,C2_Fuzzyset_3),y=(new_pval),color=is.TRUE))+geom_point() +facet_wrap(is.TRUE~new_pval<0.05) +geom_hline(yintercept = (0.05))
+ggplot(merged,aes(x=pmin(C1_Fuzzyset_3,C2_Fuzzyset_3),y=log10(new_pval),color=is.TRUE))+geom_point() +facet_wrap(is.TRUE~new_pval<0.05) +geom_hline(yintercept = log10(0.05))
+
+sum(merged$new_pval<0.05)
+table(merged$new_pval<0.05,merged$is.TRUE)
+table(merged$deseq_ADJ.PVAL < 0.05 & !is.na(merged$deseq_ADJ.PVAL),merged$is.TRUE)
+table(merged$edger_ADJ.PVAL < 0.05 & !is.na(merged$edger_ADJ.PVAL),merged$is.TRUE)
+
+merged[merged$new_pval>0.05& merged$deseq_ADJ.PVAL<0.05 & !is.na(merged$deseq_ADJ.PVAL),]
+View(merged)
+```
+
+
+
+```{r}
+
+felix$felix_sig1a=abs( felix$INTER_Fuzzyset_1 *(0.005)+felix$INTER_Fuzzyset_2 *(0.01)+ felix$INTER_Fuzzyset_3 *0.25+ felix$INTER_Fuzzyset_4 *0.01+ felix$INTER_Fuzzyset_5 *0.005 )
+felix$felix_sig2a=abs( felix$ICROSS_Fuzzyset_1 *(0.005)+felix$ICROSS_Fuzzyset_2 *(0.01)+ felix$ICROSS_Fuzzyset_3 *0.25+ felix$ICROSS_Fuzzyset_4 *0.01+ felix$ICROSS_Fuzzyset_5 *0.005 )
+
+felix$fake_value=pmax(felix$felix_sig1a,felix$felix_sig2a)
+print(hist(felix$fake_value))
+
+
+
+```
+
+
+
+```{r}
+plot(merged$deseq_log2FC,merged$edger_log2FC)
+plot(merged$mean,merged$edger_log2FC)
+plot(merged$mean,merged$deseq_log2FC)
+
+corrplot( cor(merged[,c("deseq_log2FC","edger_log2FC",names(felix)[-1])]) , method = 'circle',tl.cex=0.5)
+
+```

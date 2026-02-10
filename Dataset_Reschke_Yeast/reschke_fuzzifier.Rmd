@@ -1,0 +1,761 @@
+---
+title: "tidy verse fuzzfier reschke"
+author: "Felix Offensperger"
+date: "2024-11-27"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+ROOT <- normalizePath("..", mustWork = FALSE)
+rel_path <- function(...) file.path(ROOT, ...)
+
+FUZZIFIER_PATH <- rel_path("Fuzzifier_tidyverse", "fuzzifier.R")
+OUT_DIR <- rel_path("Dataset_Reschke_Yeast")
+
+if (!file.exists(FUZZIFIER_PATH)) stop("Missing fuzzifier: ", FUZZIFIER_PATH)
+
+source(FUZZIFIER_PATH)
+```
+
+```{r}
+data=readr::read_tsv("./data/complex_yeast_heatshock.tsv")
+rowData=data$gene_id
+data$gene_id=NULL
+mapping=readr::read_tsv("./data/sample_mapping.tsv")
+
+mapping$condition=gsub( "(.*_.*_.*)_.*","\\1",mapping$sample)
+
+mapping=mapping%>%filter(knockout=="Wildtype")
+
+
+
+
+library(DESeq2)
+dds <- DESeqDataSetFromMatrix(countData = data%>%select(mapping$sample), colData = mapping, design = ~ time)
+dds <- estimateSizeFactors(dds)
+
+normalized_counts <- counts(dds, normalized=TRUE)
+
+
+```
+
+
+```{r}
+
+library(tidyverse)
+
+# ---- membership functions ----
+mu_crisp <- function(x, a, b, open_left = FALSE, open_right = FALSE) {
+  mu <- ifelse(x >= a & x <= b, 1, 0)
+  if (open_left)  mu[x <= b] <- 1
+  if (open_right) mu[x >= a] <- 1
+  mu
+}
+
+mu_tri <- function(x, a, b, c, open_left = FALSE, open_right = FALSE) {
+  mu <- pmax(pmin((x - a)/(b - a), (c - x)/(c - b)), 0)
+  if (open_left)  mu[x <= b] <- 1
+  if (open_right) mu[x >= b] <- 1
+  mu
+}
+
+mu_trap <- function(x, a, b, c, d, open_left = FALSE, open_right = FALSE) {
+  mu <- pmax(pmin(pmin((x - a)/(b - a), 1), (d - x)/(d - c)), 0)
+  if (open_left)  mu[x <= b] <- 1
+  if (open_right) mu[x >= c] <- 1
+  mu
+}
+
+# ---- definitions ----
+crisp <- list(
+  c(0,.2), c(.2,.4), c(.4,.6), c(.6,.8), c(.8,1)
+)
+
+tri <- list(
+  c(0,.15,.3), c(.15,.3,.45), c(.3,.45,.6), c(.45,.6,.85), c(.6,.85,1)
+)
+
+trap <- list(
+  c(0,.09,.18,.27), c(.18,.27,.36,.45), c(.36,.45,.54,.63),
+  c(.54,.63,.72,.81), c(.72,.81,.90,1)
+)
+
+# ---- build plotting dataframe ----
+x <- seq(0, 1, by = 0.002)
+
+make_df <- function(defs, type) {
+  map_dfr(seq_along(defs), function(i) {
+    open_left  <- (i == 1)
+    open_right <- (i == length(defs))
+
+    pars <- defs[[i]]
+
+    mu <- if (type == "Crisp") {
+      mu_crisp(x, pars[1], pars[2], open_left, open_right)
+    } else if (type == "Triangular") {
+      mu_tri(x, pars[1], pars[2], pars[3], open_left, open_right)
+    } else if (type == "Trapezoidal") {
+      mu_trap(x, pars[1], pars[2], pars[3], pars[4], open_left, open_right)
+    } else {
+      stop("Unknown fuzzy type")
+    }
+
+    tibble(
+      x = x,
+      mu = mu,
+      set = paste0("S", i),
+      type = type
+    )
+  })
+}
+
+df <- bind_rows(
+  make_df(crisp, "Crisp"),
+  make_df(tri,   "Triangular"),
+  make_df(trap,  "Trapezoidal")
+)
+
+# ---- plot ----
+ggplot(df, aes(x = x, y = mu, colour = set)) +
+  geom_line(linewidth = 1.1) +
+  facet_wrap(~ type, nrow = 1) +
+  scale_colour_brewer(palette = "Dark2") +
+  labs(
+    title = "Comparison of fuzzy concept definitions",
+    subtitle = "Crisp, triangular, and trapezoidal membership functions",
+    x = "Universe of discourse",
+    y = "Membership degree m(x)",
+    colour = "Set"
+  ) +
+  theme_classic(base_size = 14) +
+  theme(
+    legend.position = "bottom",
+    strip.text = element_text(face = "bold"),
+    axis.title = element_text(face = "bold")
+  )
+
+ggsave(  filename = "figures/fuzzifier/normalization_fuzzyconcepts.pdf",width=10,height=5)
+
+
+
+```
+
+
+
+
+```{r}
+if(FALSE){
+distances=list()
+   FSnames=c("NO","LOW","LM","MEDIUM","HIGH")
+
+emd_1d <- function(v1, v2) {
+  cumsum_v1 <- cumsum(v1)
+  cumsum_v2 <- cumsum(v2)
+  
+  emd <- sum(abs(cumsum_v1 - cumsum_v2))
+  s=sign(sum(cumsum_v1 - cumsum_v2))
+  emd[s!=0]=emd[s!=0]*s[s!=0]
+  return(emd)
+}
+#type="trap"
+#normalization="rank"
+
+for(normalization in c("raw","log2","log2cpm","centralization","rank")){
+print(paste("--- starting",normalization,"calcs ----"))
+for(type in c("crisp","tri","trap","distance")){
+
+fuzzy_data=apply(mapping,MARGIN = 1,function(x){
+   signal=data[[x[["sample"]]]]
+   if(normalization=="raw"){
+   }else if(normalization=="rank"){
+        signal=rank(signal)/length(signal) *100
+   }else if(normalization=="log2"){
+     signal=log2(signal+1)
+   }else if(normalization=="log2cpm"){
+     signal=signal/sum(signal)*1000000
+     signal=log2(signal+1)
+   }else if(normalization=="centralization"){
+     signal=log2(normalized_counts[,x[["sample"]]]+1)
+
+   }else{stop("invalid normalization")}
+  
+   
+   if(type=="crisp"){
+         params=list(c(0,.2),c(.2,.4),c(.4,.6),c(.6,.8),c(.8,1))
+   }else if(type=="trap"){
+        params=list(c(0,.09,.18,.27),c(.18,.27,.36,.45),c(.36,.45,.54,.63),c(.54,.63,.72,.81),c(.72,.81,.90,1))
+   
+   }else if(type=="tri"){
+          params= list(c(0,.15,.3),c(.15,.3,.45),c(.3,.45,.6),c(.45,.6,.85),c(.6,.85,1))
+   }else if(type=="distance"){
+     return(data.frame(features=rowData,sample=x[["sample"]],condition=x[["condition"]],NO=signal))
+   }else{stop("invalid type")}
+
+
+   params=lapply(params,function(x)x*max(signal)-min(signal))
+  input=data.frame(id=rowData,signal=signal,sample=x[["sample"]],condition=x[["condition"]])
+  
+  fuzzy_values=fuzzify_data(input,params=params,type=type,open_sides=TRUE,col_value="signal",col_features="id",col_sample="sample",col_condition="condition",scale=FALSE,names=FSnames)
+  return(transform_to_wide(fuzzy_values))
+})
+
+
+
+
+comparisons=expand.grid(mapping$sample, mapping$sample)
+comparisons$replicates=unname(mapping[match(comparisons$Var1,mapping$sample),"condition"]==mapping[match(comparisons$Var2,mapping$sample),"condition"])
+comparisons$self=comparisons$Var1==comparisons$Var2
+
+comparisons=comparisons%>%filter(self==FALSE)
+#n=nrow(comparisons%>%filter(replicates==TRUE))
+#comparisons=rbind(comparisons%>%filter(replicates==TRUE),(comparisons%>%filter(replicates==FALSE))[1:n,])
+
+for(c in 1:nrow(comparisons)){
+    x1=comparisons[c,"Var1"]
+    x2=comparisons[c,"Var2"]
+
+    fv1=as.data.frame(fuzzy_data[[x1]])
+    fv2=as.data.frame(fuzzy_data[[x2]])
+   classes=FSnames
+   if(!all(fv1$features==fv2$features))stop("non matching features")
+
+    s=classes[classes %in% c(names(fv1),names(fv2))]
+    dist=unlist(lapply(1:nrow(fv1),function(i)emd_1d(as.matrix(fv1[i,s]),as.matrix(fv2[i,s]))))
+    
+    if(comparisons[c,"replicates"]==TRUE){
+      c="replicate"
+    }else{
+      c="condition"
+    }
+    
+    df=data.frame(distances=dist,comparison=c,normalization=normalization,type=type,features=fv1["features"])
+   distances[[length(distances)+1]]=df
+  }
+}
+}
+
+}
+
+
+
+library(dplyr)
+library(purrr)
+
+FSnames <- c("NO","LOW","LM","MEDIUM","HIGH")
+
+emd_1d <- function(v1, v2) {
+  emd <- sum(abs(cumsum(v1) - cumsum(v2)))
+  s   <- sign(sum(cumsum(v1) - cumsum(v2)))
+  if(s != 0) emd <- emd * s
+  emd
+}
+
+# --- helper functions ----
+
+normalize_signal <- function(signal, method, sample) {
+  switch(method,
+    raw = signal,
+    rank = rank(signal) / length(signal) * 100,
+    log2 = log2(signal + 1),
+    log2cpm = log2((signal / sum(signal) * 1e6) + 1),
+    mor = log2(normalized_counts[, sample] + 1),
+    stop("invalid normalization")
+  )
+}
+
+get_params <- function(type) {
+  switch(type,
+    crisp = list(c(0,.2),c(.2,.4),c(.4,.6),c(.6,.8),c(.8,1)),
+    trap  = list(c(0,.09,.18,.27),c(.18,.27,.36,.45),c(.36,.45,.54,.63),
+                 c(.54,.63,.72,.81),c(.72,.81,.90,1)),
+    tri   = list(c(0,.15,.3),c(.15,.3,.45),c(.3,.45,.6),c(.45,.6,.85),c(.6,.85,1)),
+    distance = "distance",
+    stop("invalid type")
+  )
+}
+
+# --- main loop ---
+distances <- list()
+
+for(normalization in c("raw","log2","log2cpm","mor","rank")){
+  message("---- starting ", normalization, " ----")
+  
+  for(type in c("crisp","tri","trap","distance")){
+    
+    fuzzy_data <- apply(mapping, 1, function(x) {
+      signal <- normalize_signal(data[[x[["sample"]]]], normalization, x[["sample"]])
+      
+      if(type == "distance"){
+        return(data.frame(features = rowData, sample = x[["sample"]],
+                          condition = x[["condition"]], NO = signal))
+      }
+      
+      params <- get_params(type)
+      params <- lapply(params, function(p) p * (max(signal) - min(signal)))
+      
+      input <- data.frame(id = rowData, signal = signal,
+                          sample = x[["sample"]], condition = x[["condition"]])
+      
+      fuzzy_values <- fuzzify_data(input, params, type = type,
+                                   open_sides = TRUE,
+                                   col_value = "signal",
+                                   col_features = "id",
+                                   col_sample = "sample",
+                                   col_condition = "condition",
+                                   scale = FALSE,
+                                   names = FSnames)
+      transform_to_wide(fuzzy_values)
+    })
+    
+    # comparisons
+    comparisons <- expand.grid(mapping$sample, mapping$sample) %>%
+      mutate(replicates = mapping[match(Var1, mapping$sample), "condition"] ==
+                         mapping[match(Var2, mapping$sample), "condition"],
+             self = Var1 == Var2) %>%
+      filter(!self)
+    
+    for(i in seq_len(nrow(comparisons))){
+      x1 <- comparisons$Var1[i]; x2 <- comparisons$Var2[i]
+      fv1 <- as.data.frame(fuzzy_data[[x1]])
+      fv2 <- as.data.frame(fuzzy_data[[x2]])
+      
+      stopifnot(all(fv1$features == fv2$features))
+      
+      s <- intersect(names(fv1), FSnames)
+      dist <- vapply(seq_len(nrow(fv1)), 
+                     function(j) emd_1d(as.matrix(fv1[j, s]), as.matrix(fv2[j, s])), 
+                     numeric(1))
+      
+      comp_type <- if(comparisons$replicates[i]) "replicate" else "condition"
+      
+      distances[[length(distances) + 1]] <- data.frame(
+        distances = dist,
+        comparison = comp_type,
+        normalization = normalization,
+        type = type,
+        features = fv1$features
+      )
+    }
+  }
+}
+
+
+```
+
+
+
+
+```{r}
+
+ggdist=do.call(rbind,distances)
+ggdist=ggdist%>%mutate(normalization=factor(normalization,levels=c("raw","log2","log2cpm","centralization","rank")))
+ggdist=ggdist%>%mutate(type=factor(type,levels=c("crisp","trap","tri","distance")))
+
+
+library(dplyr)
+library(ggplot2)
+
+# Compute mean and SD per comparison
+stats_df <- ggdist %>%
+  filter(features == "ICR1", normalization == "log2", type == "tri") %>%
+  group_by(comparison) %>%
+  summarise(
+    mean_dist = mean(distances, na.rm = TRUE),
+    sd_dist   = sd(distances, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    xmin = mean_dist - sd_dist,
+    xmax = mean_dist + sd_dist
+  )
+
+# Give each comparison its own vertical offset to avoid overlap
+stats_df <- stats_df %>%
+  mutate(y_pos = seq(0.25, 1, length.out = n()))  # adjust spacing if needed
+
+# Plot
+ggplot(
+  ggdist %>% filter(features == "ICR1", normalization == "log2", type == "tri"),
+  aes(x = distances, fill = comparison, color = comparison)
+) +
+  geom_density(alpha = 0.4) +
+  
+  # arrows for ±SD
+  geom_segment(
+    data = stats_df,
+    aes(
+      x = xmin, xend = xmax,
+      y = y_pos, yend = y_pos,
+      color = comparison
+    ),
+    arrow = arrow(length = unit(0.2, "cm"),ends = "both"),
+    inherit.aes = FALSE,
+    linewidth = 1
+  ) +
+  
+  # vertical line at mean
+  geom_segment(
+    data = stats_df,
+    aes(
+      x = mean_dist, xend = mean_dist,
+      y = y_pos - 0.05, yend = y_pos + 0.05,
+      color = comparison
+    ),
+    inherit.aes = FALSE
+  ) +
+  
+  # label with numbers
+  geom_text(
+    data = stats_df,
+    aes(
+      x = mean_dist,
+      y = y_pos + 0.1,
+      label = paste0("mean=", round(mean_dist, 2), 
+                     " ± ", round(sd_dist, 2)),
+      color = comparison
+    ),
+    inherit.aes = FALSE,
+    hjust = 0.5,
+    size = 3
+  ) +
+  
+  theme_minimal() +
+  labs(
+    title = "Density of distances for feature ICR1",
+    subtitle = "log2 normalization, type = tri",
+    x = "Distances",
+    y = "Density"
+  )
+ggsave("./distance_distributions_example.pdf",width=10,height=5)
+
+library(dplyr)
+
+summary_df <- ggdist %>%
+  group_by(comparison, normalization, type,features) %>% #,features
+  summarise(
+    sd_dist = sd(distances, na.rm = TRUE),
+    iqr_dist = IQR(distances, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+library(ggplot2)
+
+ggplot(
+  summary_df,
+  aes(x = type, y = sd_dist, fill = comparison)
+) +
+  geom_boxplot(outlier.alpha = 0.2) +
+  facet_wrap(~ normalization)+
+
+  scale_y_log10() +   # spreads are often skewed
+  labs(
+    y = "Standard deviation of distances (per feature)",
+    x = "Type",
+    title = "Distribution of distance spread across features",
+    subtitle = "Comparison = field"
+  ) +
+  theme_minimal()
+
+
+
+
+library(dplyr)
+library(tidyr)
+
+means_df <- summary_df %>%
+  group_by(type, comparison, normalization) %>%
+  summarise(mean_sd = mean(sd_dist, na.rm = TRUE), .groups = "drop")
+
+diffs_df <- means_df %>%
+  group_by(type, normalization) %>%
+  summarise(
+    comparisons = list(tidyr::expand_grid(
+      comp1 = comparison,
+      comp2 = comparison
+    ) %>% filter(comp1 < comp2)), 
+    mean_vals = list(mean_sd),
+    .groups = "drop"
+  ) %>%
+  unnest(comparisons) %>%
+  left_join(means_df, by = c("type", "normalization", "comp1" = "comparison")) %>%
+  rename(mean1 = mean_sd) %>%
+  left_join(means_df, by = c("type", "normalization", "comp2" = "comparison")) %>%
+  rename(mean2 = mean_sd) %>%
+  mutate(diff = mean1 / mean2)
+
+library(ggplot2)
+
+summary_df <- summary_df %>%
+  mutate(normalization = fct_drop(recode(normalization, "centralization" = "mor")))
+diffs_df <- diffs_df %>%
+  mutate(normalization = fct_drop(recode(normalization, "centralization" = "mor")))
+
+gg=ggplot(summary_df, aes(x = type, y = sd_dist, fill = comparison)) +
+  geom_boxplot(outlier.alpha = 0.2) +
+  facet_wrap(~ normalization,ncol=2) +
+  scale_y_log10() +
+  labs(
+    y = "Standard deviation of distances (per feature)",
+    x = "Type",
+    title = "Distribution of distance spread across features",
+    subtitle = "Factor between spreads between comparisons annotated"
+  ) +
+  theme_minimal() +
+  # annotate mean differences
+  geom_text(
+    data = diffs_df,
+    aes(
+      x = type,
+      y = max(summary_df$sd_dist, na.rm = TRUE)+1000000, # place at top of y-axis
+      label =round(diff, 3)# paste0(comp1, "-", comp2, ": ", round(diff, 3))
+    ),
+    inherit.aes = FALSE,
+    position = position_dodge(width = 0.9),
+    size = 3
+  )
+
+print(gg)
+
+ggsave("./distributions_spread_comparison.pdf",plot = gg,width=8,height=8)
+
+
+```
+
+
+
+```{r}
+
+
+
+ggdist=do.call(rbind,distances)
+ggdist=ggdist%>%mutate(normalization=factor(normalization,levels=c("raw","log2","log2cpm","centralization","rank")))
+ggdist=ggdist%>%mutate(type=factor(type,levels=c("crisp","trap","tri","distance")))
+
+ggplot(ggdist,aes(x=distances,fill=comparison))+
+  geom_histogram(data=ggdist%>%filter(type=="crisp"), position="identity",alpha=0.5)+
+  geom_density(data=ggdist%>%filter(type!="crisp"), position="identity",alpha=0.5,adjust = 10)+
+  ggh4x::facet_grid2(normalization~type, scales="free", independent = "all")+#+ scale_y_continuous(trans='log2')
+ggtitle("Fuzzy distance distribution within or between conditions")
+ggsave(file.path(OUT_DIR, "reschke_distances_grid.pdf"))
+
+annotate=list()
+for( n in unique(ggdist$normalization)){
+  for(t in unique(ggdist$type)){
+    subdf=ggdist%>%filter(normalization==n&type==t)
+    ecdf1=ecdf((subdf%>%filter(comparison=="condition"))$distances)(seq(min(subdf$distances),max(subdf$distances),length.out=1000))
+    ecdf2=ecdf((subdf%>%filter(comparison=="replicate"))$distances)(seq(min(subdf$distances),max(subdf$distances),length.out=1000))
+    emd <- round(mean(abs(ecdf1 - ecdf2)),4)
+    annotate[[length(annotate)+1]]=c(n,t,emd)
+  }
+}
+annotate=as.data.frame(do.call(rbind,annotate))
+colnames(annotate)=c("normalization","type","diff")
+annotate=annotate%>%mutate(normalization=factor(normalization,levels=c("raw","log2","log2cpm","centralization","rank")))
+annotate=annotate%>%mutate(type=factor(type,levels=c("crisp","trap","tri","distance")))
+
+ggplot(ggdist,aes(x=distances,color=comparison))+
+  stat_ecdf()+
+  geom_text(data=annotate,aes(x=2,y=0.5,label=paste("delta=\n",diff),color=NULL), size=3)+
+  facet_grid(normalization~type, scales="free_x")+#+ scale_y_continuous(trans='log2')
+  xlim(c(-4,4))+
+ggtitle("Fuzzy distance distribution within or between conditions")
+ggsave(file.path(OUT_DIR, "reschke_distances_grid_ecdf.pdf"))
+
+
+
+```
+
+
+```{r}
+
+## in this chunk much plotting is manual! watch out
+
+data=readr::read_tsv("./data/complex_yeast_heatshock.tsv")
+mapping=readr::read_tsv("./data/sample_mapping.tsv")
+mapping$condition=gsub( "(.*_.*_.*)_.*","\\1",mapping$sample)
+mapping1=mapping%>%filter(temperature=="25"&knockout=="Wildtype")
+mapping2=mapping%>%filter(temperature=="25"&knockout=="Double.KDKO")
+
+comp=data.frame(gene_id=data$gene_id,c1=log2(rowMeans(data%>%select(mapping1$sample))+1),c2=log2(rowMeans(data%>%select(mapping2$sample))+1))
+
+comp$fc=comp$c2-comp$c1
+comp$sample="fcs"
+comp$sample1="c1"
+comp$sample2="c2"
+
+
+type="tri"
+#better rewrite
+#for p1
+params=lapply(0:20,function(x)c(x-1,x,x+1))
+FSnames=unlist(lapply(0:20,function(x)paste0("FS",x)))
+
+#for p2
+params=lapply(1:4,function(x)c(x*4-4,x*4,x*4+4))
+FSnames=unlist(lapply(1:4,function(x)paste0("FS",x)))
+
+
+##code for plotting the fuzzy concepts
+fuzzy_concept=fuzzify_data(data.frame(id=seq(-5,5,by=0.01),i=seq(-5,5,by=0.01)),params=params,type=type,open_sides=TRUE,col_value="i",col_features="id",col_sample=NULL,col_condition=NULL,scale=FALSE,names=FSnames)
+p4=plot_fc(fuzzy_concept,FSnames)
+
+title <- ggdraw() + 
+  draw_label(
+    "Different fuzzy concepts for commutative comparison",
+    fontface = 'bold',
+    x = 0,
+    hjust = 0
+  ) +
+  theme(
+    # add margin on the left of the drawing canvas,
+    # so title is aligned with left edge of first plot
+    plot.margin = margin(0, 0, 0, 7)
+  )
+# Arrange the 4 plots in 2x2 grid
+plots_grid <- plot_grid(p1, p2, p3, p4, labels = "auto", ncol = 2,align = 'v')
+
+# Stack the title above the 2x2 grid
+final_plot <- plot_grid(
+  title, plots_grid,
+  ncol = 1,
+  rel_heights = c(0.1, 1)
+)
+ggsave(file.path(OUT_DIR, "foldchange_commutative_fuzzyconcepts.pdf"), plot = final_plot, width = 12, height = 8)
+
+print(final_plot)
+
+fuzzy_values_1=fuzzify_data(comp,params=params,type=type,open_sides=TRUE,col_value="c1",col_features="gene_id",col_sample="sample1",col_condition="sample1",scale=FALSE,names=FSnames)
+fuzzy_values_2=fuzzify_data(comp,params=params,type=type,open_sides=TRUE,col_value="c2",col_features="gene_id",col_sample="sample2",col_condition="sample2",scale=FALSE,names=FSnames)
+fv1=transform_to_wide(fuzzy_values_1)
+fv2=transform_to_wide(fuzzy_values_2)
+
+
+
+fuzzy_dist=unlist(lapply(1:nrow(fv2),function(i)emd_1d(fv1[i,FSnames],fv2[i,FSnames])))
+comp$fuzzy_dist=fuzzy_dist
+
+
+
+
+
+type="tri"
+params=list(c(-3,-2,-1),c(-2,-1,0),c(-1,0,1),c(0,1,2),c(1,2,3))
+FSnames=c("--","-","0","+","++")
+fuzzy_values_fc=fuzzify_data(comp,params=params,type=type,open_sides=TRUE,col_value="fc",col_features="gene_id",col_sample="sample",col_condition="sample",scale=FALSE,names=FSnames)
+
+
+
+
+
+params=list(c(-3,-2,-1),c(-2,-1,0),c(-1,0,1),c(0,1,2),c(1,2,3)) 
+
+#not for p1
+params=lapply(params,function(x)x/4)
+fuzzy_values_fd=fuzzify_data(comp,params=params,type=type,open_sides=TRUE,col_value="fuzzy_dist",col_features="gene_id",col_sample="sample",col_condition="sample",scale=FALSE,names=FSnames)
+
+fv_fc=transform_to_wide(fuzzy_values_fc)
+fv_fd=transform_to_wide(fuzzy_values_fd)
+
+fuzzy_dist=unlist(lapply(1:nrow(fv_fc),function(i)emd_1d(fv_fc[i,FSnames],fv_fd[i,FSnames])))
+comp$commutative_dist=fuzzy_dist
+comp$commutative=(abs(fuzzy_dist)<0.1)
+comp$commutative=factor(comp$commutative,levels=c(TRUE,FALSE))
+
+ggplot(comp,aes(x=c1,y=c2,color=commutative))+geom_point()+ggtitle("Kommutativity of fold changes")+ylab("log2 signal condition B")+xlab("log2 signal condition A")
+
+p2=ggplot(comp,aes(x=fc,y=fuzzy_dist,color=commutative))+geom_point()#+theme(legend.position="none")
+
+ggsave(file.path(OUT_DIR, "foldchange_commutative_notall.pdf"), width = 5, height = 5)
+
+```
+```{r}
+library(cowplot)
+p1=p1+ylab("distance in fuzzy space")+xlab("distance in log space")+ylim(-10,5)+xlim(-10,5)
+p2=p2+ylab("distance in fuzzy space")+xlab("distance in log space")+ylim(-10,5)+xlim(-10,5)
+
+plot_row <- plot_grid(p1, p2,labels="AUTO",rel_widths = c(0.4,0.6))
+
+# now add the title
+title <- ggdraw() + 
+  draw_label(
+    "Commutative properties of foldchange calculation\n in crisp or fuzzy space",
+    fontface = 'bold',
+    x = 0,
+    hjust = 0
+  ) +
+  theme(
+    # add margin on the left of the drawing canvas,
+    # so title is aligned with left edge of first plot
+    plot.margin = margin(0, 0, 0, 7)
+  )
+plot_grid(
+  title, plot_row,
+  ncol = 1,
+  # rel_heights values control vertical title margins
+  rel_heights = c(0.1, 1)
+)
+ggsave(file.path(OUT_DIR, "foldchange_commutative_comparison.pdf"), width = 12, height = 5)
+
+```
+
+
+```{r}
+
+type="tri"
+params=lapply(0:100,function(x)c(x-1,x,x+1))
+params=lapply(params,function(x)x/max(unlist(params)))
+
+
+FSnames=paste0("fs",1:length(params))#c("LOW","MEDIUM","HIGH")
+data=readr::read_tsv("./data/complex_yeast_heatshock.tsv")
+mapping=readr::read_tsv("./data/sample_mapping.tsv")
+mapping$condition=gsub( "(.*_.*_.*)_.*","\\1",mapping$sample)
+mapping=mapping%>%filter(temperature=="25"&knockout=="Wildtype")
+data=data%>%select(c("gene_id",mapping$sample))
+
+long_data=data%>%pivot_longer(!gene_id,names_to="sample",values_to = "signal")
+long_data=cbind(long_data,mapping[match(long_data$sample,mapping$sample),-1])
+long_data$signal_log=log2(long_data$signal+1)
+long_data$signal_scaled=long_data$signal_log/max(long_data$signal_log)
+fuzzy_values_1=fuzzify_data(long_data,params=params,type=type,open_sides=TRUE,col_value="signal_scaled",col_features="gene_id",col_sample="sample",col_condition="condition",scale=FALSE,names=FSnames)
+
+fuzzy_values_1=fuzzy_values_1%>%group_by(condition,set,features)%>%summarise(membership=mean(membership),.groups="keep")
+fuzzy_values_1$sample="mean"
+
+fv1=as.data.frame(transform_to_wide(fuzzy_values_1))
+
+
+long_data_mean=long_data%>%group_by(condition,gene_id)%>%summarise(signal=mean(signal_scaled))
+
+fuzzy_values_2=fuzzify_data(long_data_mean,params=params,type=type,open_sides=TRUE,col_value="signal",col_features="gene_id",col_sample="condition",col_condition="condition",scale=FALSE,names=FSnames)
+
+fv2=as.data.frame(transform_to_wide(fuzzy_values_2))
+
+dist=unlist(lapply(1:nrow(fv1),function(i)emd_1d(as.vector(fv1[i,FSnames]),as.vector(fv2[i,FSnames]))))
+rowwise_euclidean = function(A, B) {
+    sqrt(rowSums((A - B)^2))
+  }
+
+dist=rowwise_euclidean(fv1[,FSnames],fv2[,FSnames])
+
+
+ggplot(data.frame(distance=dist),aes(x=distance))+geom_histogram()
+
+
+stats=data%>%group_by(gene_id) %>%summarise(mean = mean(c_across(where(is.numeric))),sd=sd(c_across(where(is.numeric))))
+
+stats$dist=dist
+ggplot(stats,aes(x=log2(mean),y=log2(sd),color=abs(dist)>.5))+geom_point(alpha=0.8)+
+  geom_abline()
+
+
+
+#ggplot(stats,aes(x=log2(sd+1)-log2(mean+1),fill=abs(dist)>0.001))+geom_histogram(position="identity",alpha=0.5)
+
+```
+
+
+```{r}
+fv1[abs(dist)>0.1,]
+fv2[abs(dist)>0.1,]
+```

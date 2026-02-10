@@ -1,0 +1,447 @@
+---
+title: "Untitled"
+author: "Felix Offensperger"
+date: "2024-08-01"
+output: html_document
+---
+
+```{r }
+library(EnrichmentBrowser)
+library(tidyverse)
+#source("../Fuzzifier_tidyverse/fuzzifier.R")
+ROOT <- normalizePath("..", mustWork = FALSE)
+OUT_Dataset_Dataset_TCGA_DIR <- file.path(ROOT, "Dataset_Dataset_TCGA")
+
+FUZZIFIER_PATH <- file.path(ROOT, "Fuzzifier_tidyverse", "fuzzifier.R")
+if (!file.exists(FUZZIFIER_PATH)) stop("Missing fuzzifier: ", FUZZIFIER_PATH)
+
+source(FUZZIFIER_PATH)
+
+hsa.grn <- compileGRN(org="hsa", db="kegg")
+
+hsa.gs <-getGenesets ("hsa", db = "kegg")
+
+
+gs_grns=lapply(names(hsa.gs),function(name_gs){
+  gs=hsa.gs[[name_gs]]
+  edges=as.data.frame(hsa.grn)%>%filter(TO %in% gs & FROM %in% gs)
+  if(nrow(edges)>0)edges$geneset=name_gs
+  edges
+})
+
+geneset_grns=do.call(rbind,gs_grns)
+
+
+```
+
+
+
+```{r}
+grn_stat=data.frame(table(geneset_grns$TYPE,geneset_grns$geneset))
+grn_stat2=data.frame(table(geneset_grns$geneset))
+names(grn_stat2)[1]="Var2"
+grn_stat2$Var1="*"
+grn_stat=rbind(grn_stat,grn_stat2)
+grn_stat$Freq=grn_stat$Freq+1
+ggplot(grn_stat,aes(x=Freq))+geom_histogram()+facet_grid(.~Var1)+scale_x_continuous(trans="log2")+ggtitle("Number of edges per KEGG GRN")
+
+
+```
+
+
+
+
+
+
+
+
+```{r}
+
+files=list.files("./DE")
+names=gsub(".tsv","",files)
+
+deresults=lapply(names,function(x){
+  t=read.table(paste0("./DE/",x,".tsv"),sep="\t", row.names= 1)
+  t$condition=x
+  t$id=rownames(t)
+t
+  
+})
+
+rna=do.call(rbind,deresults)
+rna$log2FoldChange[rna$padj>0.05]=0
+
+library(org.Hs.eg.db)
+rna$id=AnnotationDbi::mapIds(org.Hs.eg.db, keys = rna$id,        column = "ENTREZID", keytype = "SYMBOL")
+
+rna_filtered=rna%>%filter(id %in% unique( union(geneset_grns$FROM,geneset_grns$TO)))
+
+geneset_grns=geneset_grns[geneset_grns$FROM%in%rna_filtered$id &geneset_grns$TO%in%rna_filtered$id,]
+
+
+
+fc_tri=generate_fuzzy_concepts(params=list(c(-1,-.5,0),c(-.5,0,.5),c(0,.5,1)) ,interval=seq(-2,2,by=0.01), names = c("DOWN","NEUTRAL","UP"))
+rna_filtered$log2FoldChange[is.na(rna_filtered$log2FoldChange)]=0
+fv_tri=fuzzify_data(rna_filtered,params=list(c(-1,-.5,0),c(-.5,0,.5),c(0,.5,1)) ,type="tri", names = c("DOWN","NEUTRAL","UP"),col_value="log2FoldChange",col_features="id",col_sample="condition",col_condition="condition")
+
+
+fuzzy_values=transform_to_wide(fv_tri)
+
+```
+
+
+
+
+```{r,  fig.width = 12, fig.height = 6}
+
+ggplot(fv_tri,aes(x=membership,fill=set))+geom_histogram()+facet_grid(set~.)
+
+
+ggplot(fv_tri,aes(x=membership,fill=set))+geom_histogram()+facet_grid(set~sample)
+
+
+```
+
+
+```{r}
+
+
+```
+
+
+```{r start here enrichment method }
+#cond="RNA_UCEC_tumorNormal"
+
+#fuzzy_values_cond=fuzzy_values%>%filter(sample==cond)
+run_full_analysis=function(fuzzy_values_cond){
+  print(unique(fuzzy_values_cond$condition))
+classes=names(fuzzy_values_cond)
+classes=classes[!classes%in%c("sample","features","condition")]
+detailed_edges=merge(geneset_grns,fuzzy_values_cond,by.x="TO",by.y="features",all.x=TRUE)
+
+detailed_edges=merge(detailed_edges,fuzzy_values_cond,by.x="FROM",by.y="features",all.x=TRUE, suffixes = c(".TO",".FROM"))
+
+
+ #edge_fv= as.matrix(detailed_edges[,paste(classes,"FROM",sep=".")]) %*% t(as.matrix(detailed_edges[,paste(classes,"TO",sep=".")]))
+
+
+
+edge_pred=t(as.data.frame(apply(detailed_edges,MARGIN = 1,function(x){
+  if(x["TYPE"]=="+"){
+    matf= matrix(0, length(classes), length(classes)) 
+    matf[1,1]=1
+    matf[2,2]=1
+    matf[3,3]=1
+
+    as.numeric(x[paste(classes,"FROM",sep=".")]) %*%  matf
+
+    
+  }else{
+    matf= matrix(0, length(classes), length(classes)) 
+    matf[3,1]=1
+    matf[2,2]=1
+    matf[1,3]=1
+
+    as.numeric(x[paste(classes,"FROM",sep=".")]) %*%  matf
+    
+  }
+
+
+})))
+colnames(edge_pred)=paste(classes,"PRED",sep=".")
+detailed_edges=cbind(detailed_edges,edge_pred)
+
+detailed_edges$pred_diff=apply(detailed_edges,MARGIN=1,function(x)emd_1d(matrix(x[paste(classes,"PRED",sep=".")]),matrix(x[paste(classes,"TO",sep=".")]) ))
+detailed_edges$pred_score=1-normalize_vec(detailed_edges$pred_diff)
+
+edge_fv=t(as.data.frame(apply(detailed_edges,MARGIN = 1,function(x){
+
+  as.numeric(x[paste(classes,"FROM",sep=".")]) %*% t(as.numeric(x[paste(classes,"TO",sep=".")]))
+  
+})))
+
+
+
+colnames(edge_fv)=apply(expand.grid(classes,classes),1,function(x)paste(x,collapse="-"))
+
+
+detailed_edges=cbind(detailed_edges,edge_fv)
+
+
+
+detailed_edges$score=0
+
+detailed_edges$score[detailed_edges$TYPE=="+"]=detailed_edges$`UP-UP`[detailed_edges$TYPE=="+"]+detailed_edges$`DOWN-DOWN`[detailed_edges$TYPE=="+"]
+detailed_edges$score[detailed_edges$TYPE=="-"]=detailed_edges$`UP-DOWN`[detailed_edges$TYPE=="-"]+detailed_edges$`DOWN-UP`[detailed_edges$TYPE=="-"]
+detailed_edges$score_eval=detailed_edges$pred_score*detailed_edges$score
+
+
+detailed_edges$score_eval[is.na(detailed_edges$score_eval)]=0
+summarized_FROM=detailed_edges%>%dplyr::group_by(geneset,FROM)%>%dplyr::summarise(score_eval=harmonic_mean(score_eval,na.rm=TRUE),.groups = 'drop')
+summarized_TO=detailed_edges%>%dplyr::group_by(geneset,TO)%>%dplyr::summarise(score_eval=harmonic_mean(score_eval,na.rm=TRUE),.groups = 'drop')
+
+summarized_harmonized=rbind(summarized_FROM%>%rename(feature=FROM),summarized_TO%>%rename(feature=TO))%>%dplyr::group_by(geneset,feature)%>%summarise(score_eval=harmonic_mean(score_eval,na.rm=TRUE),.groups = 'drop')
+summarised_harmonized=summarized_harmonized%>%dplyr::group_by(geneset)%>%dplyr::summarise(edgescore_geneset=harmonic_mean(score_eval,na.rm=TRUE),.groups = 'drop')
+
+summarised_edges=detailed_edges%>%dplyr::group_by(geneset)%>%dplyr::summarise(edgescore_geneset=mean(score_eval,na.rm=TRUE),n_edges=dplyr::n(),across(where(is.numeric), ~ mean(.x, na.rm = TRUE)),.groups = 'drop')
+
+summarised_edges$edgescore_geneset=summarised_harmonized$edgescore_geneset
+
+  
+  
+compute_pvalues=function(pw_freq,pw_size,cutoffs=c(0,50,100,1000,10000000)){
+  pw_freq[is.na(pw_freq)]=0
+  pvals=rep(1,length(pw_freq))
+
+  cuts=cut(pw_size,cutoffs)
+  
+  for(c in unique(cuts)){
+
+   pwf=pw_freq[cuts==c]
+    pw_zscore=rep(0,length(pwf))
+      pwf[is.na(pwf)]=0
+
+  pw_zscore[pwf!=0]=(pwf[pwf!=0]-mean(pwf[pwf!=0]))/sd(pwf[pwf!=0])
+  cdf=ecdf(abs(pw_zscore))
+  pval=unlist(lapply(pw_zscore,function(x)1-cdf(x)))
+  pval[pw_zscore<0]=1
+  pvals[cuts==c]=pval
+  }
+
+  pvals[pw_freq==0]=1
+  
+  
+  return(pvals)
+}
+summarised_edges$p_value=compute_pvalues(summarised_edges$edgescore_geneset,summarised_edges$n_edges)
+summarised_edges$p_value[summarised_edges$p_value==0]=0.0000000000000001
+summarised_edges$p_adjusted=p.adjust(summarised_edges$p_value, method="BH")
+
+summarised_edges%>%arrange(p_value)%>%dplyr::select(geneset,edgescore_geneset,n_edges,p_value,p_adjusted)
+
+return(summarised_edges)
+}
+
+netenrichment_results=lapply(unique(fuzzy_values$sample),function(cond)run_full_analysis(fuzzy_values%>%dplyr::filter(sample==cond)))
+
+```
+
+
+
+
+```{r}
+saveRDS(netenrichment_results, file.path(OUT_Dataset_Dataset_TCGA_DIR, "Dataset_Dataset_TCGA_DESEQ_networkenrichment_harmonized.RDS"))
+
+```
+
+
+```{r}
+netenrichment_results[[2]]%>%arrange(-edgescore_geneset/n_edges)
+```
+
+
+```{r}
+
+enrichresults=lapply(1:length(unique(fuzzy_values$sample)),function(x){
+  temp=netenrichment_results[[x]]
+    temp$condition=unique(fuzzy_values$sample)[[x]]
+as.data.frame(temp)
+})
+
+enrichresults=do.call(rbind,enrichresults)
+
+enrichresults=enrichresults%>%group_by(geneset)%>%mutate(keep=any(p_value<0.05))
+
+enrichresults_filtered=enrichresults%>%filter(keep==TRUE)
+
+enrichresults_filtered=enrichresults%>%filter(p_value<0.05)
+
+
+data_matrix <- enrichresults_filtered %>%dplyr::select(condition,geneset,n_edges)%>%
+  pivot_wider(names_from = condition, values_from = n_edges, values_fill = 0) %>% column_to_rownames("geneset") 
+
+data_matrix[data_matrix>0]=1
+# Perform hierarchical clustering
+row_order <- hclust(dist(data_matrix),method="ward.D2")$order
+col_order <- hclust(dist(t(data_matrix)),method="ward.D2")$order
+
+# Reorder data based on clustering
+enrichresults_filtered <- enrichresults_filtered %>%
+  mutate(
+    geneset = factor(geneset, levels = rownames(data_matrix)[row_order]),
+    condition = factor(condition, levels = colnames(data_matrix)[col_order])
+  )
+
+
+enrichresults_filtered=enrichresults_filtered %>% 
+  mutate(significant = case_when(
+   (p_adjusted)>0.05 ~ "non-significant",
+    (p_adjusted)<=0.05 &(p_adjusted)>0.000001 ~ "significant",
+    TRUE ~ "very_significant"
+  )
+)
+
+colordict<-c(
+"very_significant"="chartreuse4",
+"significant"="palegreen",
+"non-significant"="cornflowerblue")
+
+
+
+ggplot(enrichresults_filtered , aes(x = condition, y = reorder(geneset, edgescore_geneset), size = n_edges, color = significant)) +
+  geom_point() +
+  scale_color_manual(values=colordict[unique(enrichresults_filtered$significant)])+
+  scale_size_continuous(range = c(2, 5)) +  # Size of dots based on count
+  labs(
+    x = "Comparison", 
+    y = "Enriched Term",
+    color = "Significance",
+    size = "Edge Count"
+  ) +
+  theme_minimal() +  # Minimal theme
+  theme(
+    axis.text = element_text(size = 8),  # Adjust y-axis text size
+    axis.title = element_text(size = 8),
+    legend.position = "bottom"# Center plot title
+  ) +
+  ggtitle("KEGG network enrichment analysis")+  # Add title
+theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))+guides(size=guide_legend(ncol=3,nrow=2,byrow=TRUE))+guides(colour=guide_legend(ncol=1,nrow=3,byrow=TRUE))
+
+ggsave(file.path(OUT_Dataset_Dataset_TCGA_DIR, "KEGG_network_enrichment_all.pdf"), width = 10, height = 15)
+
+
+
+
+```
+
+
+
+
+```{r}
+
+
+for( x in 1:length(netenrichment_results)){
+  summarised_edges = netenrichment_results[[x]]
+    cond=unique(fuzzy_values$sample)[[x]]
+
+  print(
+
+# Create the dot plot using ggplot2
+ggplot(summarised_edges%>%filter(p_value<0.05)%>% dplyr::slice_min(p_adjusted,n=20,with_ties = FALSE) , aes(x = edgescore_geneset, y = reorder(geneset, edgescore_geneset), size = n_edges, color = -log10(p_adjusted))) +
+  geom_point() +
+  scale_color_gradientn(colors = c("green", "yellow", "red"),values = c(0,1.3,3)) +  # Use a color gradient for p-value
+  scale_size_continuous(range = c(2, 8)) +  # Size of dots based on count
+  labs(
+    x = "Edge Ratio", 
+    y = "Enriched Term",
+    color = "-log10(p-adj)",
+    size = "Edge Count"
+  ) +
+  theme_minimal() +  # Minimal theme
+  theme(
+    axis.text.y = element_text(size = 10),  # Adjust y-axis text size
+    axis.title = element_text(size = 12),
+    legend.position = "bottom",  # Place legend at the bottom
+    plot.title = element_text(hjust = 0.5)  # Center plot title
+  ) +
+  ggtitle(paste(cond,"KEGG network enrichment analysis"))  # Add title
+
+
+)
+}
+
+
+
+```
+
+
+```{r,  fig.width = 12, fig.height = 2}
+
+cols=c("FROM","TO","TYPE")
+plot_edges=detailed_edges[,c(1,2,3,grep("-",names(detailed_edges)))] %>% pivot_longer(!cols, names_to = "FV", values_to = "membership")
+
+
+ggplot(plot_edges,aes(x=membership,fill=FV))  +geom_histogram(position="identity", alpha=0.5) + facet_grid(.~FV)
+
+```
+
+
+
+
+
+
+```{r, fig.width = 17, fig.height = 17}
+
+fuzzy_values_cond=fuzzy_values%>%dplyr::filter(sample=="RNA_BRCA_tumorNormal")
+pw="hsa05224_Breast_cancer"      #"hsa05224_Breast_cancer"
+
+
+library("igraph") 
+filter=TRUE
+pw_edges=detailed_edges%>%filter(geneset==pw)
+nedges=nrow(pw_edges)
+#if(filter)pw_edges=pw_edges%>%filter(MEDIUM.TO<0.5 | MEDIUM.FROM < 0.5)
+if(filter)pw_edges=pw_edges%>%filter(score>0.1)
+fedges=nrow(pw_edges)/nedges
+
+
+fuzzy_values_cond$condition=NULL
+
+fuzzy_values_net=fuzzy_values_cond[fuzzy_values_cond$features%in%pw_edges$FROM |fuzzy_values_cond$features%in%pw_edges$TO ,]
+net=graph_from_data_frame(d=pw_edges,v=fuzzy_values_net)
+
+E(net)$width <- E(net)$score  +0.1
+
+
+palf <- colorRampPalette(c("darkblue","lightgreen","grey","orange","darkred"))
+colors=palf(100)
+names(colors)=1:length(colors)
+
+df=data.frame(V(net)$name,V(net)$DOWN,V(net)$NEUTRAL,V(net)$UP)
+
+df$score=round(1+df$V.net..DOWN*0+df$V.net..NEUTRAL*(length(colors)/2)+df$V.net..UP*(length(colors)-1))
+V(net)$color=df$score
+
+#layout <- layout_with_kk(net)
+#layout <- layout_with_lgl(net)
+
+#plot(net,  
+#     edge.color=ifelse(E(net)$TYPE == "+", "red", "blue"),
+#     edge.label = E(net)$TYPE,
+#          vertex.label.dist = 0.5,
+#layout=layout,
+#     vertex.frame.color="#ffffff",
+#     edge.arrow.size=.5,
+#     vertex.label.dist = 3.5,
+#     vertex.size = 10 ) 
+
+library(ggraph)
+
+ggraph(net, 'tree') +
+  ggtitle(paste(pw,"\nshown edges:",round(fedges,2))) + 
+  geom_edge_link(aes(color = TYPE) ,
+                 arrow = arrow(
+      length = unit(2, "mm")
+    ),
+    end_cap = circle(10, "mm"),
+    start_cap = circle(10, "mm")) +
+geom_label(aes(x=(xend+x)/2, y = (yend+y)/2, label=TYPE,fill=score),size=3, get_edges()) +
+  geom_node_point(aes(color=(color)),size=15) +
+  geom_node_text(aes(label = name), size = 4,color="darkgrey",fontface="bold", repel = FALSE) +
+  scale_colour_gradient2(low = "darkblue", mid = "white", high = "darkred", midpoint = 50, limits = c(0, 100),breaks=c(1,50,100),labels=classes)+
+    scale_fill_binned(low = "white",high = "darkred",na.value = "grey50",limits = c(0, 1))  +
+  scale_edge_color_manual(values=c("+"="red","-"="blue"))  +
+  theme_graph()
+
+
+
+
+```
+
+
+
+
+
+
+
+

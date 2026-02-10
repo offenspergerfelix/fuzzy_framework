@@ -1,0 +1,309 @@
+---
+title: "Untitled"
+author: "Felix Offensperger"
+date: "2024-06-17"
+output: html_document
+---
+
+```{r}
+
+
+
+generate_fuzzy_concepts=function(params=list(c(-2,-1,0),c(-1,0,1),c(0,1,2)),interval=seq(-10,20,by=0.01)){
+  df_list=list()
+  for(pi in 1:length(params)){
+  
+      p=params[[pi]]
+      y=EnvStats::dtri(interval, min = p[1], max = p[3], mode = p[2])
+      
+      y=y*(p[2]-p[1])
+      
+      if(pi==1){
+          y[interval<p[2]]=1
+      }
+      if(pi==length(params)){
+          y[interval>p[2]]=1
+  
+      }
+      df_list[[length(df_list)+1]]=data.frame(x=interval,y=y,set=paste0("FC",length(df_list)))
+  
+  }
+  
+  fuzzy_concept=do.call(rbind,df_list)
+  fuzzy_concept
+}
+
+fuzzify_data_slow=function(data_in,fuzzy_concept,col_value=2,col_sample=1,col_condition=7){
+  out=list()
+  for(i in 1:nrow(data_in)){
+    
+    x=data_in[i,col_value]
+    #print(x)
+    diff=abs(fuzzy_concept$x - x)
+    closest=which(diff == min(diff))
+    #print(closest)
+    df_out=fuzzy_concept[closest,]
+    df_out$condition=data_in[i,col_condition]
+    df_out$sample=data_in[i,col_sample]
+    out[[i]]=df_out
+  }
+  
+  fuzzy_values=do.call(rbind,out)
+  return(fuzzy_values)
+}
+
+
+fuzzify_data=function(data_in,fuzzy_concept,col_value=2,col_sample=1,col_condition=7){
+
+    x=data_in[,col_value]
+    #print(x)
+    diff=outer(-fuzzy_concept$x, x, "+")
+    df_out=apply(diff,2,function(x)
+      fuzzy_concept[which(x == min(x)),]
+      )
+    fuzzy_values=as.data.frame(do.call(rbind,df_out))
+    fuzzy_values$condition=data_in[i,col_condition]
+    fuzzy_values$sample=data_in[i,col_sample]
+    return(fuzzy_values)
+}
+    
+
+calculate_gini=function(fuzzy_values){
+#gini index
+  gini_values <- fuzzy_values %>%
+    dplyr::group_by(set, condition) %>%
+    dplyr::summarize(y_sum = sum(y), .groups = 'drop') %>%
+    dplyr::group_by(set) %>%
+    dplyr::summarize(metric = 1 - sum((y_sum / sum(y_sum))^2),weight=sum(y_sum), .groups = 'drop')
+
+
+  
+  gini_values=rbind(gini_values,data.frame(set="total",metric=  sum( gini_values$metric* (gini_values$weight/sum(gini_values$weight)) ,na.rm=TRUE),weight=1))
+ gini_values$weight=NULL
+  
+ gini_values$type="gini"
+  gini_values
+}
+
+
+calculate_entropy=function(fuzzy_values){
+  epsilon <- .Machine$double.eps
+  
+  values <- fuzzy_values %>%
+    dplyr::group_by(set, condition) %>%
+    dplyr::summarize(y_sum = sum(y), .groups = 'drop') %>%
+    dplyr::group_by(set) %>%
+    dplyr::summarize(metric = -sum((y_sum / sum(y_sum)) * log2((y_sum + epsilon) / sum(y_sum + epsilon))), .groups = 'drop')
+
+  
+  #    dplyr::summarize(metric =  - sum((y_sum / sum(y_sum)) * log2( (y_sum / sum(y_sum)))), .groups = 'drop')
+
+  values$type="entropy"
+  values
+}
+
+
+calculate_prop_fuzzysets=function(fuzzy_values){
+  counts=fuzzy_values %>%dplyr::group_by(set) %>%
+    dplyr::summarize(y_sum = sum(y), .groups = 'drop')
+  min(counts$y_sum/sum(counts$y_sum))
+}
+
+
+```
+
+
+
+```{r}
+
+
+library(tidyverse)
+library(ggridges)
+
+mirna= readr::read_tsv("data/miRNA.tsv")
+rna=readr::read_tsv("data/RNA.tsv")
+
+mapping= readr::read_tsv("data/mapping.tsv")
+
+mapping_mirna= readr::read_tsv("data/miRNA_metadata.tsv")
+
+```
+```{r}
+
+
+hist(rowSums(mirna>50),breaks=30)
+
+
+```
+
+```{r}
+rna_long=rna %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+rna_long$count=log2(rna_long$count+1)
+
+for (i in 1:10){
+  pdata=rna_long%>% filter(id %in% rna$id[(10*i):(10+10*i)])
+  print(ggplot(pdata, aes( y= id,x = count)) +
+  geom_density_ridges(scale=15) )
+}
+
+
+```
+
+
+
+```{r}
+mirna_long=mirna %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+#mirna_long$count=log2(mirna_long$count+1)
+
+
+sorted_ids=mirna$id[order(-rowSums(mirna[,-1]))]
+
+
+
+for (i in 1:5){
+  pdata=mirna_long%>% filter(id %in% sorted_ids[(50*i):(50+50*i)])
+  pdata=pdata%>%filter(count<4000)
+print(ggplot(pdata, aes( y= id,x = count)) +
+  geom_density_ridges(scale=15) )
+}
+
+
+```
+```{r}
+
+mirna_mapped=merge(mirna_long,mapping_mirna[,c("cases","Tumor","sample_type")],by.x="sample",by.y="cases")
+```
+
+
+```{r}
+
+
+mirna_mapped=mirna_mapped%>%filter(!Tumor%in%c("OV","SKCM","LGG","LIHC"))
+
+
+
+
+
+for (i in 1:50){
+  mirna_name=sorted_ids[i]
+mirna_data=mirna_mapped%>% filter(id %in% mirna_name)
+mmean=mean(mirna_data$count[mirna_data$count>1])
+msd=sd(mirna_data$count[mirna_data$count>1])
+#mirna_data$count=(mirna_data$count-mmean)/msd
+qpg=mirna_data%>% group_by(Tumor) %>%
+  summarize(q1=quantile(count,prob=0.15),q2=quantile(count,prob=0.5),q3=quantile(count,prob=0.85))
+quantiles=apply(qpg[,-1],2,median)
+print(
+  ggplot(mirna_data, aes( y= Tumor,x = count,fill=Tumor)) +
+  geom_density_ridges(scale=5,alpha=0.7)+
+    geom_vline(xintercept =quantiles,color="red",linetype="dashed")+
+    ggtitle(paste0("Distribution per tumor miRNA:",mirna_name))
+  
+  )
+}
+
+```
+
+
+
+
+```{r}
+
+mirna_name="hsa-mir-205"
+mirna_data=mirna_mapped%>% filter(id ==mirna_name)
+mmean=mean(mirna_data$count[mirna_data$count>1])
+msd=sd(mirna_data$count[mirna_data$count>1])
+mirna_data$count=(mirna_data$count-mmean)/msd
+
+
+
+
+stats_list=list()
+for(i in seq(-4,4,by = .25)){
+  for(j in seq(0.1,1,by=.25)){
+
+  #    'rewrite for trapezoid
+  #4sets: params=list(c(-2*j+i,-1*j+i,0+i),c(-1*j+i,0+i,1*j+i),c(0+i,1*j+i,2*j+i), c(j+i,2*j+i,3*j+i))
+  #3sets: params=list(c(-2*j+i,-1*j+i,0+i),c(-1*j+i,0+i,1*j+i),c(0+i,1*j+i,2*j+i))
+  #2sets: params=list(c(-1*j+i,0+i,1*j+i),c(0+i,1*j+i,2*j+i))
+  #print(params)
+  params=list(c(-2*j+i,-1*j+i,0+i),c(-1*j+i,0+i,1*j+i),c(0+i,1*j+i,2*j+i))
+  fc=generate_fuzzy_concepts(params,interval=seq(min(mirna_data$count),max(mirna_data$count),by=0.01))
+  fv=fuzzify_data(mirna_data,params=params,type="tri",names=c("LOW","MEDIUM","HIGH"),col_value=3,col_sample=1,col_condition=4)
+  stats=calculate_gini(fv)
+  stats=rbind(stats,data.frame(set="min prop",type="composition",metric=calculate_prop_fuzzysets(fv)))
+  stats$Concept=paste(round(i,2),"and",round(j,2))
+  stats$i=i
+  stats$j=j
+
+  stats_list[[paste(round(i,2),"and",round(j,2))]]=stats
+    
+  }
+}
+
+
+stats_df=do.call(rbind,stats_list)
+
+(ggplot(stats_df,aes(x=i,y=metric,color=set,group=set))+ facet_grid(type~j, scales="free_y") +geom_line()+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1)))
+
+
+stats_wide=stats_df%>%filter(set%in%c("total","min prop"))
+
+stats_wide=reshape2::dcast(stats_wide, Concept+i+j~ type,value.var="metric",fun.aggregate = sum)
+plotly::ggplotly(ggplot(stats_wide,aes(x=composition,y=gini,label=Concept))+geom_point())
+
+```
+
+
+
+```{r}
+
+i=-1
+j=0.85
+params=list(c(-2*j+i,-1*j+i,0+i),c(-1*j+i,0+i,1*j+i),c(0+i,1*j+i,2*j+i))
+
+fc=generate_fuzzy_concepts(params,interval=seq(min(mirna_data$count),max(mirna_data$count),by=0.05))
+fv=fuzzify_data(mirna_data,params=params,type="tri",names=c("LOW","MEDIUM","HIGH"),col_value=3,col_sample=1,col_condition=4)
+
+
+
+centers=c(-1*j+i,0+i,1*j+i)
+
+gg1=ggplot(mirna_data, aes( y= Tumor,x = count,fill=Tumor)) +
+  geom_density_ridges(scale=5)+
+    geom_vline(xintercept =centers,color="red",linetype="dashed")+
+    ggtitle(paste0("Distribution per tumor miRNA:",mirna_name))+
+  xlim(min(mirna_data$count),max(mirna_data$count))+
+  theme(legend.position = "none")
+gg2=ggplot(fc,aes(x=x,y=y,color=set))+geom_line()+
+      xlab("interval")+ylab("membership")+
+  xlim(min(mirna_data$count),max(mirna_data$count))
+
+gg3=ggplot(fv%>%filter(y>0),aes(x=y,y=condition,fill=condition))+
+  geom_density_ridges(scale=5)+
+  facet_grid(.~set)+
+      xlab("membership")+ylab("membership")
+
+
+#gg3=ggplot(fv%>%filter(y>0),aes(x=y,y=condition,fill=condition))+
+#  geom_density_ridges(scale=5,panel_scaling=FALSE)+
+#  facet_grid(.~set)+
+#      xlab("membership")+ylab("membership")
+
+
+#gg3=ggplot(fv,aes(x = x, y = ..count.., weight = y,fill=condition))+geom_histogram(position="fill")+facet_grid(set~.)
+
+#gg3=ggplot(fv,aes(x = y, y = ..count..,fill=condition))+geom_histogram()+facet_grid(set~condition)+
+#  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))
+
+fv_mean=fv%>%group_by(set,condition)%>%summarize(membership=mean(y))
+
+gg3=ggplot(fv_mean,aes(x=set,y=condition,fill=membership))+geom_tile()+ 
+  scale_fill_gradientn(colours = c("white","grey","yellow","green","orange", "red"))
+
+
+  gg <- cowplot::plot_grid(gg1, gg2,gg3, ncol = 1, align = "v", axis = "t", rel_heights = c(.4, .2,.4))
+
+gg
+```

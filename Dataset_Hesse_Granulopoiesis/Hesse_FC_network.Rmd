@@ -1,0 +1,610 @@
+
+
+```{r}
+
+
+
+library(tidyverse)
+library(ggridges)
+
+ROOT <- normalizePath("..", mustWork = FALSE)
+rel_path <- function(...) file.path(ROOT, ...)
+
+PNFL_PATH <- rel_path("Fuzzifier_tidyverse", "pnfl.R")
+RULES_DIR <- rel_path("Fuzzifier_tidyverse", "example_files", "rules5x5")
+
+if (!file.exists(PNFL_PATH)) stop("Missing pnfl: ", PNFL_PATH)
+
+
+pro= readr::read_csv("data/exp_pro.csv")
+names(pro)[1]="sample"
+
+mirna= readr::read_csv("data/exp_mic.csv")
+names(mirna)[1]="sample"
+rna=readr::read_csv("data/exp_mrn.csv")
+names(rna)[1]="sample"
+annot=readr::read_csv("data/fan_complete.csv")
+
+colnames(rna)[-1]=annot$SYMBOL[match(colnames(rna)[-1],annot$ENSG)]
+colnames(pro)[-1]=annot$SYMBOL[match(colnames(pro)[-1],annot$UNIPROT)]
+
+pro=pro[,colnames(pro)!=""&!is.na(colnames(pro))]
+
+rna=rna[,colnames(rna)!=""&!is.na(colnames(rna))]
+
+mapping_rna=data.frame(sample=rna$sample,condition=gsub("_.*","",rna$sample))
+mapping_rna=mapping_rna%>%mutate(condition=recode(condition,'eB' = 'B', 'lB' = 'B','eMC' = 'MC','lMC' = 'MC' ))
+
+
+mapping_mirna=data.frame(sample=mirna$sample,condition=gsub("_.*","",mirna$sample))
+mapping_mirna=mapping_mirna%>%mutate(condition=recode(condition,'eB' = 'B', 'lB' = 'B','eMC' = 'MC','lMC' = 'MC' ))
+
+mapping_pro=data.frame(sample=pro$sample,condition=gsub("_.*","",pro$sample))
+mapping_pro=mapping_pro%>%mutate(condition=recode(condition,'eB' = 'B', 'lB' = 'B','eMC' = 'MC','lMC' = 'MC' ))
+
+
+print("Protein")
+print(table(mapping_pro$condition))
+
+print("miRNA")
+print(table(mapping_mirna$condition))
+print("RNA")
+print(table(mapping_rna$condition))
+
+
+```
+
+
+
+```{r}
+ggplot(mapping_rna,aes(x=condition))+  geom_bar(position="stack")+ theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))
+ggplot(mapping_mirna,aes(x=condition))+  geom_bar(position="stack")+ theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))
+
+
+inters=intersect(mapping_rna$condition,mapping_mirna$condition)
+conditions=c("MB", "MC","MM","B","S" ,"PMN")  
+
+mapping_rna=mapping_rna%>%filter(condition %in% conditions)
+mapping_mirna=mapping_mirna%>%filter(condition %in% conditions)
+
+rna=rna%>%filter(sample %in% mapping_rna$sample)
+mirna=mirna%>%filter(sample %in% mapping_mirna$sample)
+
+ggplot(mapping_rna,aes(x=condition))+  geom_bar(position="stack")+ theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))
+ggplot(mapping_mirna,aes(x=condition))+  geom_bar(position="stack")+ theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))
+
+
+rna[is.na(rna)]=0
+mirna[is.na(mirna)]=0
+
+```
+
+```{r}
+
+rnaL=rna%>%pivot_longer(!sample,names_to="gene",values_to="value")
+rnaFC=rnaL%>%group_by(gene)%>%mutate(log2value=(value+1),FC=log2value-mean(log2value),scaledFC=scale(FC))
+rnaFC$condition=mapping_rna$condition[match(rnaFC$sample,mapping_rna$sample)]
+
+
+mirnaL=mirna%>%pivot_longer(!sample,names_to="gene",values_to="value")
+
+mirnaFC=mirnaL%>%group_by(gene)%>%mutate(log2value=(value+1),FC=log2value-mean(log2value),scaledFC=scale(FC))
+mirnaFC$condition=mapping_mirna$condition[match(mirnaFC$sample,mapping_mirna$sample)]
+mirnaL$condition=mapping_mirna$condition[match(mirnaL$sample,mapping_mirna$sample)]
+
+
+
+
+proL=pro%>%pivot_longer(!sample,names_to="gene",values_to="value")
+
+proFC=proL%>%group_by(gene)%>%mutate(log2value=(value+1),FC=log2value-mean(log2value),scaledFC=scale(FC))
+proFC$condition=mapping_pro$condition[match(proFC$sample,mapping_pro$sample)]
+proL$condition=mapping_pro$condition[match(proL$sample,mapping_pro$sample)]
+
+```
+
+
+
+```{r}
+conditions=c("MB", "MC","MM","B","S" ,"PMN")  
+
+ggplot(rnaFC,aes(x=scaledFC))+geom_histogram()
+
+ggplot(mirnaFC,aes(x=scaledFC))+geom_histogram()
+ggplot(proFC,aes(x=FC))+geom_histogram()
+
+
+
+df=rnaFC%>%filter(gene%in%c(unique(rnaFC$gene)))
+df=df%>%mutate(condition=factor(condition,levels=conditions))
+ggplot(df,aes(x=FC,y=condition,fill=gene))+geom_boxplot() +
+           annotate("rect",ymin=0, ymax=8, xmin=-2.5,xmax=-10, fill="darkblue", alpha =0.2) + 
+             annotate("rect",ymin=0, ymax=8, xmin=-1,xmax=-2.5, fill="deepskyblue", alpha =0.2) + 
+           annotate("rect",ymin=0, ymax=8, xmin=-1,xmax=1, fill="azure4", alpha =0.2) + 
+           annotate("rect",ymin=0, ymax=8, xmin=1,xmax=2.5, fill="orange", alpha =0.2) + 
+           annotate("rect",ymin=0, ymax=8, xmin=2.5,xmax=10, fill="red", alpha =0.3) + 
+  xlim(-10,10)+
+  coord_flip()
+
+
+
+
+
+df=mirnaL%>%filter(gene%in%c(unique(mirnaL$gene)[1:20] ))
+df=df%>%mutate(condition=factor(condition,levels=conditions))
+ggplot(df,aes(x=value,y=gene))+ggridges:: geom_density_ridges() +
+    geom_violin(data=mirnaL,aes(x=value,y="background",fill="background"))
+
+df=mirnaFC%>%filter(gene%in%c(unique(mirnaL$gene)[1:20] ))
+df=df%>%mutate(condition=factor(condition,levels=conditions))
+ggplot(df,aes(x=FC,y=gene))+ggridges:: geom_density_ridges() +
+    geom_violin(data=mirnaFC,aes(x=FC,y="background",fill="background"))
+
+
+
+df=rnaFC%>%filter(gene%in%c("CKB"))
+df=df%>%mutate(condition=factor(condition,levels=conditions))
+ggplot(df,aes(x=FC,y=condition,fill=gene))+geom_boxplot() +
+    geom_violin(data=rnaFC,aes(x=FC,y="background",fill="background"))+
+           annotate("rect",ymin=0, ymax=8, xmin=-2.5,xmax=-10, fill="darkblue", alpha =0.2) + 
+             annotate("rect",ymin=0, ymax=8, xmin=-1,xmax=-2.5, fill="deepskyblue", alpha =0.2) + 
+           annotate("rect",ymin=0, ymax=8, xmin=-1,xmax=1, fill="azure4", alpha =0.2) + 
+           annotate("rect",ymin=0, ymax=8, xmin=1,xmax=2.5, fill="orange", alpha =0.2) + 
+           annotate("rect",ymin=0, ymax=8, xmin=2.5,xmax=10, fill="red", alpha =0.3) + 
+  xlim(-10,10)+
+  coord_flip()
+
+
+
+df=rnaFC%>%filter(gene%in%c("HSP70"))
+df=df%>%mutate(condition=factor(condition,levels=conditions))%>%group_by(gene, condition)%>%summarize(FC=mean(FC))
+ggplot(df,aes(y=FC,x=condition,group=gene))+geom_boxplot() +
+    geom_violin(data=rnaFC,aes(y=FC,x="background",fill="background"))+
+           annotate("rect",xmin=0, xmax=8, ymin=-2.5,ymax=-10, fill="darkblue", alpha =0.2) + 
+               annotate("rect",xmin=0, xmax=8, ymin=-2,ymax=-2.5, fill="deepskyblue", alpha =0.1) + 
+             annotate("rect",xmin=0, xmax=8, ymin=-1.5,ymax=-2, fill="deepskyblue", alpha =0.2) + 
+               annotate("rect",xmin=0, xmax=8, ymin=-1,ymax=-1.5, fill="deepskyblue", alpha =0.1) + 
+           annotate("rect",xmin=0, xmax=8, ymin=-1,ymax=1, fill="azure4", alpha =0.2) + 
+             annotate("rect",xmin=0, xmax=8, ymin=1,ymax=1.5, fill="orange", alpha =0.1) + 
+           annotate("rect",xmin=0, xmax=8, ymin=1.5,ymax=2, fill="orange", alpha =0.2) + 
+             annotate("rect",xmin=0, xmax=8, ymin=2,ymax=2.5, fill="orange", alpha =0.1) + 
+           annotate("rect",xmin=0, xmax=8, ymin=2.5,ymax=10, fill="red", alpha =0.3) + 
+  ylim(-10,10)
+
+```
+
+
+```{r}
+
+source("../Fuzzifier_tidyverse/fuzzifier.R")
+
+
+
+fc_type="trap"
+fc_params=list(c(-3.5,-3,-2.5,-2),c(-2.5,-2,-1.5,-1),c(-1.5,-1,1,1.5),c(1,1.5,2,2.5),c(2,2.5,3,3.5))
+fc_names=c("strong_down","down","neutral","up","strong_up")
+
+fc_mirna=generate_fuzzy_concepts(params=fc_params ,type=fc_type,interval=seq(-20,20,by=0.01), names = fc_names)
+plot_fc(fc_mirna,fc_names,color_key=c("strong_down"="darkblue","down"="blue","neutral"="azure4","up"="orange","strong_up"="red"),xlim=c(-5,5))+ggtitle("Fuzzy Concept miRNA")
+
+ggsave("./figures/fuzzy_concept_mirna.pdf",width=6,height=4)
+
+
+
+fv_mirna=fuzzify_data(mirnaFC,
+                     params=fc_params ,type=fc_type,names = fc_names,
+                     col_features="gene",col_value = "FC",col_sample = "sample",col_condition = "condition")
+
+fuzzy_values_mirna=transform_to_wide(fv_mirna)
+```
+
+
+
+```{r}
+
+#fc_params=list(c(-3.25,-2.75,-2.25,-1.75),c(-2.25,-1.75,-1.25,-.75), c(-1.25,-.75,.75,1.25) ,c(.75,1.25,1.75,2.25),c(1.75,2.25,2.75,3.25))
+#fc_params=list(c(-2.25,-2,-1.5,-1.25),c(-1.5,-1.25,-.75,-.5),c(-.75,-.5,.5,.75),c(.5,.75,1.25,1.5),c(1.25,1.5,2,2.25))
+fc_params=list(c(-3.5,-3,-2.5,-2),c(-2.5,-2,-1.5,-1),c(-1.5,-1,1,1.5),c(1,1.5,2,2.5),c(2,2.5,3,3.5))
+
+fc_rna=generate_fuzzy_concepts(params=fc_params ,type=fc_type,interval=seq(-20,20,by=0.01), names = fc_names)
+plot_fc(fc_rna,fc_names,color_key=c("strong_down"="darkblue","down"="blue","neutral"="azure4","up"="orange","strong_up"="red"),xlim=c(-5,5))+ggtitle("Fuzzy Concept RNA")
+ggsave("./figures/fuzzy_concept_rna.pdf",width=6,height=4)
+
+
+fv_rna=fuzzify_data(rnaFC,
+                     params=fc_params ,type=fc_type,names = fc_names,
+                     col_features="gene",col_value = "FC",col_sample = "sample",col_condition = "condition")
+
+fuzzy_values_rna=transform_to_wide(fv_rna)
+
+```
+
+
+```{r}
+
+#fc_params=list(c(-3.25,-2.75,-2.25,-1.75),c(-2.25,-1.75,-1.25,-.75), c(-1.25,-.75,.75,1.25) ,c(.75,1.25,1.75,2.25),c(1.75,2.25,2.75,3.25))
+#fc_params=list(c(-2.25,-2,-1.5,-1.25),c(-1.5,-1.25,-.75,-.5),c(-.75,-.5,.5,.75),c(.5,.75,1.25,1.5),c(1.25,1.5,2,2.25))
+fc_params=list(c(-3.5,-3,-2.5,-2),c(-2.5,-2,-1.5,-1),c(-1.5,-1,1,1.5),c(1,1.5,2,2.5),c(2,2.5,3,3.5))
+
+fc_pro=generate_fuzzy_concepts(params=fc_params ,type=fc_type,interval=seq(-20,20,by=0.01), names = fc_names)
+plot_fc(fc_pro,fc_names,color_key=c("strong_down"="darkblue","down"="blue","neutral"="azure4","up"="orange","strong_up"="red"),xlim=c(-5,5))+ggtitle("Fuzzy Concept Protein")
+ggsave("./figures/fuzzy_concept_pro.pdf",width=6,height=4)
+
+
+fv_pro=fuzzify_data(proFC,
+                     params=fc_params ,type=fc_type,names = fc_names,
+                     col_features="gene",col_value = "FC",col_sample = "sample",col_condition = "condition")
+
+fuzzy_values_pro=transform_to_wide(fv_pro)
+
+```
+
+
+
+```{r}
+fuzzy_values=rbind(fuzzy_values_mirna,fuzzy_values_rna)
+
+fuzzy_mirna_condition=fuzzy_values_mirna%>%group_by(condition,features)%>%  summarise(across(where(is.numeric), ~ mean(.x, na.rm = TRUE)))
+write.table(fuzzy_mirna_condition, "./fuzzy_values_mirna_per_condition.tsv",sep="\t",row.names=FALSE,col.names=TRUE,quote=FALSE)
+
+fuzzy_rna_condition=fuzzy_values_rna%>%group_by(condition,features)%>%  summarise(across(where(is.numeric), ~ mean(.x, na.rm = TRUE)))
+write.table(fuzzy_rna_condition, "./fuzzy_values_rna_per_condition.tsv",sep="\t",row.names=FALSE,col.names=TRUE,quote=FALSE)
+
+fuzzy_pro_condition=fuzzy_values_pro%>%group_by(condition,features)%>%  summarise(across(where(is.numeric), ~ mean(.x, na.rm = TRUE)))
+write.table(fuzzy_pro_condition, "./fuzzy_values_pro_per_condition.tsv",sep="\t",row.names=FALSE,col.names=TRUE,quote=FALSE)
+
+fv_trap=NULL
+fuzzy_values_condition=fuzzy_values%>%group_by(condition,features)%>%  summarise(across(where(is.numeric), ~ mean(.x, na.rm = TRUE)))
+
+write.table(fuzzy_values_condition, "./fuzzy_values_per_condition.tsv",sep="\t",row.names=FALSE,col.names=TRUE,quote=FALSE)
+```
+
+
+
+
+```{r}
+fuzzy_mirna_condition_long=fuzzy_mirna_condition%>%  pivot_longer(!c(condition,features), names_to = "set", values_to = "membership") %>%mutate(type="miRNA") # Pivot to long format
+fuzzy_rna_condition_long=fuzzy_rna_condition%>%  pivot_longer(!c(condition,features), names_to = "set", values_to = "membership")%>%mutate(type="RNA")  # Pivot to long format
+fuzzy_pro_condition_long=fuzzy_pro_condition%>%  pivot_longer(!c(condition,features), names_to = "set", values_to = "membership") %>%mutate(type="Protein") # Pivot to long format
+
+
+
+
+
+data=rbind(fuzzy_mirna_condition_long,rbind(fuzzy_rna_condition_long,fuzzy_pro_condition_long))
+write.table(data, file = "Dataset_Hesse_Granulopoeisis_fuzzy_values_combined.tsv", sep = "\t", row.names = FALSE, quote = FALSE)
+
+data=data%>%mutate(set=factor(set,levels=c("strong_down","down","neutral","up","strong_up")))
+data=data%>%mutate(condition=factor(condition,levels=c("MB","MC","PM","MM","B","S","PMN")))
+data=data%>%mutate(type=factor(type,levels=c("miRNA","RNA","Protein")))
+
+# Summarize the data by type and set
+summarized_data <- data %>%
+    group_by(type, set) %>%
+    summarize(sum_membership = sum(membership))
+
+# Calculate the percentages
+summarized_data <- summarized_data %>%
+    group_by(type) %>%
+    mutate(percentage = sum_membership / sum(sum_membership) * 100)
+
+# Plot the data
+ggplot(summarized_data, aes(x = set, y = sum_membership, fill = set)) +
+    geom_bar(stat = "identity") +
+    geom_text(aes(label = paste0(round(percentage, 1), "%")), vjust = -0.3) +
+    facet_wrap(~ type, scales = "free_y") +
+    labs(title = "Sum of Memberships for Every Set by Type", x = "Set", y = "Sum of Memberships")+
+  theme_minimal(
+    base_size = 20,
+  )+theme(legend.position="none")
+
+ggsave("./figures/condition_fuzzy_values_pertype.pdf",height=5,width=15)
+
+
+# Summarize the data
+summarized_data <- data %>%
+    group_by(type, set, condition) %>%
+    summarize(sum_membership = sum(membership))
+
+# Calculate the percentages
+summarized_data <- summarized_data %>%
+    group_by(type, condition) %>%
+    mutate(percentage = sum_membership / sum(sum_membership) * 100)
+    # Plot the data
+ggplot(summarized_data, aes(x = set, y = sum_membership, fill = set)) +
+    geom_bar(stat = "identity") +
+    geom_text(aes(label = paste0(round(percentage, 1), "%")), vjust = -0.3) +
+    ggh4x::facet_grid2(condition ~ type, scales = "free_y", independent = "y") +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.3))) +
+    labs(title = "Sum of Memberships for Every Set by Type and Condition", x = "Set", y = "Sum of Memberships")+
+  theme_minimal(
+    base_size = 20,
+  )+theme(legend.position="none")
+
+ggsave("./figures/condition_fuzzy_values_pertypeandstate.pdf",height=20,width=15)
+
+
+```
+
+
+```{r}
+mirtarbasegene= readRDS("./data/mirtarbase_ceRNAnetsim.rds")
+
+names(mirtarbasegene)=c("FROM","TO")
+
+mirtarbasegene$TYPE="suppressor"
+```
+
+```{r}
+source(PNFL_PATH)
+
+#conditions=unique(fuzzy_values_condition$condition)
+
+conditions=c("MB", "MC","MM","B","S" ,"PMN")  
+
+
+annotated_networks=sapply(conditions,function(c){
+  
+ filtered_values=fuzzy_values_condition%>%filter(condition == c)
+ network=mirtarbasegene%>%filter(FROM %in% filtered_values$features & TO %in% filtered_values$features)
+ if(nrow(network)>0){
+   
+   net=(annotate_network(network,filtered_values,RULES_DIR))
+   
+   net=net%>% unite("edge_id", FROM:TO, remove = FALSE,sep = " -| ")
+
+   net = net %>% mutate(condition=c,edge_score = ifelse((strong_up.FROM+up.FROM)>0.75 | (strong_down.TO+down.TO) >0.75, score, 0))
+
+  #weirri net%>%filter((UP.TO+up.TO)>0.75 | (DOWN+down) >0.75)
+   
+}
+ ##annotate_network add new penalty if 
+ 
+},simplify = FALSE,USE.NAMES = TRUE)
+all_networks=do.call(rbind,annotated_networks)
+
+ggplot(all_networks,aes(x=edge_score))+geom_histogram()+ggtitle("Distribution of edge scores")#+  scale_y_log10() 
+
+
+fc_names=c("bad","ok","good")
+fc_type="trap"
+fc_params=list(c(0,0.1,0.2,0.3),c(.2,.3,.8,1),c(.8,1 ,1,1))
+
+fc_edge=generate_fuzzy_concepts(params=fc_params ,type=fc_type,interval=seq(0,1,by=0.01), names = fc_names)
+gg=plot_fc(fc_edge,fc_names,color_key=c("good"="green","ok"="orange","bad"="red"),xlim=c(0,1))+ggtitle("Fuzzy Concept edgescores")
+ # fc$set=factor(fc$set,levels=fc_names)
+
+  
+  ylim.prim <- c(0, 225000)   # in this example, precipitation
+ylim.sec <- c(0, 1)
+
+b <- diff(ylim.prim)/diff(ylim.sec)
+a <- ylim.prim[1] - b*ylim.sec[1]
+color_key=c("good"="green","ok"="orange","bad"="red")
+ggplot(all_networks,aes(x=edge_score))+geom_histogram()+ggtitle("Distribution of edge scores")+
+  geom_line(data=fc_edge,aes(x=x,y=a + y*b,color=set))+
+  scale_color_manual(values=color_key)+
+    scale_y_continuous("Count", sec.axis = sec_axis(~ (. - a)/b, name = "membership")) +
+    xlab("interval")+ylab("membership")
+
+ggsave("./figures/fuzzy_concept_edge.pdf",width=6,height=4)
+
+
+fv_edge=fuzzify_data(all_networks,
+                     params=fc_params ,type=fc_type,names = fc_names,
+                     col_features="edge_id",col_value = "edge_score",col_sample = "condition",col_condition = "condition")
+
+fuzzy_values_edge=transform_to_wide(fv_edge)
+fuzzy_values_edge$sample=NULL
+write.table(fuzzy_values_edge, "./fuzzy_values_edge.tsv",sep="\t",row.names=FALSE,col.names=TRUE,quote=FALSE)
+ggplot(fv_edge,aes(y=membership,x=condition))+geom_violin(scale="width")+facet_grid(.~set)
+
+
+
+fv_main=fv_edge%>%group_by(features,condition)%>%summarize(main=set[which.max(membership)])
+
+ggplot(fv_main,aes(x=main))+geom_bar(stat="count")+facet_grid(.~condition)
+
+```
+
+
+
+
+```{r}
+
+
+source(PNFL_PATH)
+
+#conditions=unique(fuzzy_values_condition$condition)
+
+conditions=c("MB", "MC","MM","B","S" ,"PMN")  
+
+filtered_fuzzy_values_condition=fuzzy_values_condition%>%filter((strong_up+up)>0.75 | (strong_down+down) >0.75)
+
+annotated_filtered_networks=sapply(conditions,function(c){
+  
+ filtered_values=filtered_fuzzy_values_condition%>%filter(condition == c)
+ print(dim(filtered_values))
+ network=mirtarbasegene%>%filter(FROM %in% filtered_values$features & TO %in% filtered_values$features)
+ if(nrow(network)>0)return(annotate_network(network,filtered_values,RULES_DIR))
+
+ 
+},simplify = FALSE,USE.NAMES = TRUE)
+
+
+
+for(c in conditions){
+  print(c)
+  if(!is.null(annotated_filtered_networks[[c]])){
+  plot_annotated_network(annotated_filtered_networks[[c]],
+                       filtered_fuzzy_values_condition%>%filter(condition == c),
+                       name=paste("Differential network of",c),
+                       edge_color_dict=c("suppressor"="red"),
+                       filter_score=0,
+                       save=paste0("./figures/",c,"_network_DE_unfiltered.png"),
+                       width=15,height=20,layout="fr")
+
+
+plot_annotated_network(annotated_filtered_networks[[c]],filtered_fuzzy_values_condition%>%filter(condition == c),name=paste("Regulatory network of",c),edge_color_dict=c("suppressor"="red"),filter_score=1,save=paste0("./figures/",c,"_network_DE_filtered.png"),width=15,height=20,layout="fr")
+}
+}
+
+
+```
+
+
+
+## From here on outputs from Flowsets have to be imported
+
+```{r}
+
+mems=readr::read_csv("./edge_pattern_membership.tsv")
+
+mems=mems%>%filter(membership==1)
+
+edges=(annotated_networks[["MB"]])%>%filter(edge_id %in% mems$features)
+
+edges$edge_id=NULL
+
+plot_annotated_network(edges,fuzzy_values_condition%>%filter(condition == "MB"&(features %in% edges$FROM | features %in% edges$TO)),name=paste("Marker network of MB"),edge_color_dict=c("suppressor"="red"),filter_score=1,save=paste0("./figures/MB_network_marker.png"),width=25,height=15,layout="fr")
+
+```
+
+```{r}
+
+
+
+interest=edges%>%filter(TO=="TRIB1")
+
+df=rbind(mirnaFC%>%filter(gene%in%interest$FROM )%>%mutate(type="miRNA"),
+         rnaFC%>%filter(gene%in%interest$TO )%>%mutate(type="RNA"))
+df=df%>%mutate(condition=factor(condition,levels=conditions))
+
+ggplot(df,aes(y=FC,x=condition,fill=gene))+geom_boxplot() +
+              annotate("rect",xmin=0, xmax=8, ymin=-2.5,ymax=-10, fill="darkblue", alpha =0.2) + 
+              annotate("rect",xmin=0, xmax=8, ymin=-2,ymax=-2.5, fill="deepskyblue", alpha =0.1) + 
+              annotate("rect",xmin=0, xmax=8, ymin=-1.5,ymax=-2, fill="deepskyblue", alpha =0.2) + 
+              annotate("rect",xmin=0, xmax=8, ymin=-1,ymax=-1.5, fill="deepskyblue", alpha =0.1) + 
+              annotate("rect",xmin=0, xmax=8, ymin=-1,ymax=1, fill="azure4", alpha =0.2) + 
+              annotate("rect",xmin=0, xmax=8, ymin=1,ymax=1.5, fill="orange", alpha =0.1) + 
+              annotate("rect",xmin=0, xmax=8, ymin=1.5,ymax=2, fill="orange", alpha =0.2) + 
+              annotate("rect",xmin=0, xmax=8, ymin=2,ymax=2.5, fill="orange", alpha =0.1) + 
+              annotate("rect",xmin=0, xmax=8, ymin=2.5,ymax=10, fill="red", alpha =0.3) + 
+  ylim(-10,10)+
+    facet_grid(.~type)
+
+
+```
+
+
+
+```{r}
+
+
+
+
+mems=readr::read_csv("./rising_rna_membership.tsv")
+
+mems=mems#%>%filter(membership>0.6)
+
+
+df=rnaFC#%>%filter(gene%in%mems$features )
+df=df%>%mutate(condition=factor(condition,levels=conditions))%>%group_by(gene, condition)%>%summarize(FC=mean(FC))
+df=df%>%inner_join(mems,by=c("gene" = "features"))
+df=df%>%filter(membership>0.6)
+ggplot(df,aes(y=FC,x=condition,group=gene)) +
+           annotate("rect",xmin=0, xmax=7, ymin=-2.5,ymax=-10, fill="darkblue", alpha =0.2) + 
+               annotate("rect",xmin=0, xmax=7, ymin=-2,ymax=-2.5, fill="deepskyblue", alpha =0.1) + 
+             annotate("rect",xmin=0, xmax=7, ymin=-1.5,ymax=-2, fill="deepskyblue", alpha =0.2) + 
+               annotate("rect",xmin=0, xmax=7, ymin=-1,ymax=-1.5, fill="deepskyblue", alpha =0.1) + 
+           annotate("rect",xmin=0, xmax=7, ymin=-1,ymax=1, fill="azure4", alpha =0.2) + 
+             annotate("rect",xmin=0, xmax=7, ymin=1,ymax=1.5, fill="orange", alpha =0.1) + 
+           annotate("rect",xmin=0, xmax=7, ymin=1.5,ymax=2, fill="orange", alpha =0.2) + 
+             annotate("rect",xmin=0, xmax=7, ymin=2,ymax=2.5, fill="orange", alpha =0.1) + 
+           annotate("rect",xmin=0, xmax=7, ymin=2.5,ymax=10, fill="red", alpha =0.3) + 
+  geom_line()+
+  ggtitle(paste0("Select genes of rising pattern n=",length(unique(df$gene))))
+  ylim(-10,10)
+
+
+```
+
+
+
+```{r}
+library(KEGGREST)
+library(org.Hs.eg.db)
+
+hsa_path_eg  <- keggLink("pathway", "hsa") %>% 
+    tibble(pathway = ., eg = sub("hsa:", "", names(.)))
+
+hsa_kegg_anno <- hsa_path_eg %>%
+    mutate(
+        symbol = mapIds(org.Hs.eg.db, eg, "SYMBOL", "ENTREZID"),
+        ensembl = mapIds(org.Hs.eg.db, eg, "ENSEMBL", "ENTREZID")
+    )
+
+pathways=hsa_kegg_anno[,c("pathway","symbol")]
+names(pathways)=c("term","gene")
+all_pathways=unique(pathways$term)
+
+#
+#fuzzy_values_condition_long=fuzzy_values_condition%>%  pivot_longer(!c(condition,feature), names_to = "set", values_to = "membership")
+#fuzzy_rna_condition_long=rename(fuzzy_rna_condition_long, "feature" = "features")
+
+pw_mems=list()
+for( cond in unique(fuzzy_rna_condition_long$condition) ){
+  pw_mems[[cond]]=get_pathway_memberships(fuzzy_rna_condition_long %>% subset(set%in%c("down","strong_down","up","strong_up") &condition ==cond) ,pathways)
+
+}
+
+
+
+
+
+```
+
+```{r}
+ora_plot_facet=function(df){
+    df <- as.data.frame(df) 
+
+  df <- tibble::as_tibble(df) 
+  df <- df %>%
+  mutate(
+    neg_log10_p = -log10(p_value + 1e-10),  # avoid -Inf for p = 0
+    pw_label = gsub("path:", "", pw_name)
+  )%>%group_by(comparison)%>%filter(p_value<0.05)%>%ungroup()#slice_min(p_value, n = 10,with_ties = FALSE)%>%ungroup()
+  
+  
+  print(
+  # Plot
+ggplot(df, aes(x = pw_freq, y = reorder(pw_label, p_adjusted))) +
+  geom_point(aes(size = pw_membership, color = neg_log10_p)) +
+  scale_color_gradient(low = "blue", high = "red", name = "-log10(p-value)") +
+  scale_size(range = c(3, 10), name = "Pathway membership") +
+  facet_wrap(comparison~.,ncol=9)+
+  theme_minimal() +
+  labs(
+    title = "Significant Pathways (ORA)",
+    x = "Pathway Frequency",
+    y = "KEGG Pathway"
+  )
+)
+}
+
+pw_combined=do.call(rbind,lapply(names(pw_mems),function(x){
+temp=pw_mems[[x]]
+temp$comparison=x
+temp
+}))
+pw_combined=pw_combined%>%mutate(comparison=factor(comparison, levels=conditions))
+ora_plot_facet(pw_combined)
+
+```
+
+
+
+
+
+```{r}
+```

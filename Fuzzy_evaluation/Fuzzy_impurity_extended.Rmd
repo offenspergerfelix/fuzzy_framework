@@ -1,0 +1,234 @@
+---
+title: "Untitled"
+author: "Felix Offensperger"
+date: "2024-08-06"
+output: html_document
+---
+```{r}
+library(tidyverse)
+library(gplots)
+
+library(rpart)
+library(rpart.plot)
+library(mlbench)
+
+
+
+
+data=read.csv2("data/complex_yeast_heatshock.tsv",sep="\t",check.names=FALSE)
+mapping=read.csv2("data/sample_mapping.tsv",sep="\t",check.names=FALSE)
+rownames(data)=data[,1]
+data[,1]=NULL
+
+data=as.matrix(data)
+head(data)
+
+cols = unlist(mapping %>% filter(temperature == 25 & knockout %in% c("Wildtype","Double.KDKO")) %>% select(sample))
+
+
+data_log=as.data.frame(log2(data[, cols]+1))
+data_log$id=rownames(data_log)
+
+```
+
+
+
+```{r }
+source("../Fuzzifier_tidyverse/fuzzifier.R")
+
+
+build_longlog2zscores=function(df){
+  df_long=df %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+  df_long$count=log2(df_long$count+1)
+  df_long <- df_long %>% 
+    group_by(id) %>% 
+    mutate(z_score = scale(count)) %>%
+    ungroup()
+  df_long$z_score=as.numeric(unlist(df_long$z_score))
+  
+  return(df_long)
+}
+
+
+build_longlog2fcs=function(df){
+  df_long=df %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+  df_long$count=log2(df_long$count+1)
+  df_long <- df_long %>% 
+    group_by(id) %>% 
+    mutate(z_score = (count)-mean(count)) %>%
+    ungroup()
+  df_long$z_score=as.numeric(unlist(df_long$z_score))
+  
+  return(df_long)
+}
+
+
+main_class="MEDIUM"
+classes=c("LOW","HIGH")
+rna_long=build_longlog2fcs(data_log)
+rna_long$condition=gsub("(.*_.*_.*)_.*","\\1",rna_long$sample)
+fc_tri=generate_fuzzy_concepts(params=list(c(-.1,-0.05,0.05),c(-.05,.05,.1)) ,interval=seq(-2,2,by=0.01), names = classes)
+fv_tri=fuzzify_data(rna_long,params=list(c(-.1,-0.05,0.05),c(-.05,.05,.1)),type="tri",names=classes,col_value="z_score",col_features="id",col_sample="sample",col_condition="condition")
+fuzzy_values=transform_to_wide(fv_tri)
+
+
+plot_fc(fc_tri)
+```
+
+
+
+
+
+
+
+
+```{r}
+ggplot(rna_long,aes(x=z_score))+  geom_histogram()+facet_wrap(.~condition)
+
+```
+
+
+```{r}
+ginis=lapply(split(fv_tri,fv_tri$features), calculate_gini)
+ginis_total=lapply(ginis,function(x)(x$metric[x$set=="total"])) 
+frac_mem=lapply(split(fv_tri,fv_tri$features), calculate_prop_fuzzysets)
+
+hist(unlist(ginis_total ))
+hist(unlist(frac_mem ))
+plot(unlist(ginis_total), unlist(frac_mem ))
+
+df=data.frame(id=names(ginis_total),gini=unlist(ginis_total),frac=unlist(frac_mem ))
+```
+
+
+```{r ,fig.width = 6, fig.height = 10}
+dfs=df%>%arrange(gini,descending=TRUE)%>%slice_head(n=100)
+
+dfs$id=factor(dfs$id,levels=rev(dfs$id))
+library(hrbrthemes)
+
+ggplot(  dfs) +
+  geom_segment( aes(x=id, xend=id, y=gini, yend=frac), color="grey") +
+  geom_point( aes(x=id, y=gini), color=rgb(0.2,0.7,0.1,0.5), size=3 ) +
+  geom_point( aes(x=id, y=frac), color=rgb(0.7,0.2,0.1,0.5), size=3 ) +
+  coord_flip()+
+  theme_ipsum() +
+  theme(
+    legend.position = "none",
+  ) +
+  xlab("") +
+  ylab("Value of Y")
+
+
+```
+```{r}
+
+
+fuzzy_dists=lapply(split(fuzzy_values,fv_tri$features), function(x)mean_fuzzy_dist(x,classes))
+distances=do.call(rbind,fuzzy_dists)
+
+
+
+hist(distances$between_conditions-distances$within_conditions)
+
+
+library(hrbrthemes)
+distances_plot=distances%>%arrange(desc(within_conditions))%>%slice_head(n=200)
+distances_plot$features=factor(distances_plot$features,levels=rev(distances_plot$features))
+
+
+
+ggplot( distances_plot ) +
+  geom_segment( aes(x=features, xend=features, y=within_conditions, yend=between_conditions), color="grey") +
+  geom_point( aes(x=features, y=within_conditions), color="green", size=3 ) +
+  geom_point( aes(x=features, y=between_conditions), color="red", size=3 ) +
+  coord_flip()+
+  theme_ipsum() +
+  theme(
+    legend.position = "none",
+  ) +
+  xlab("") +
+  ylab("Green: d between conds; Red: d within conds")
+distances$diff=distances$between_conditions-distances$within_conditions
+
+
+
+ggplot(distances ) +
+  stat_ecdf(aes(between_conditions),geom = "step",color="blue")+
+    stat_ecdf(aes(within_conditions),geom = "step",color="red")
+
+distances$order=rank(distances$between_conditions)
+ggplot(distances,aes(x=rank(between_conditions))) +
+    geom_point(aes(y=within_conditions),color="red")+
+      geom_point(aes(y=between_conditions),color="black")+
+
+  ylab("Distance")
+
+
+
+library(DT)
+datatable(distances,filter = 'bottom')
+
+
+
+```
+
+```{r}
+
+
+ ggplot(rna_long%>%filter(id=="YMR037C"), aes( y= condition,x = z_score,fill=condition)) +
+  ggridges::geom_density_ridges(scale=5,alpha=0.7)
+
+
+
+
+```
+
+
+```{r}
+
+library(ggplot2) 
+library(GGally)
+
+ggpairs( distances%>%select(!features) )
+```
+
+
+
+
+
+```{r}
+
+
+fv_summarized=fuzzy_values%>%group_by(condition,features)%>%  summarise(across(where(is.numeric), ~ mean(.x, na.rm = TRUE)))
+
+fv_summarized=fv_summarized %>%
+ rowwise() %>%
+ mutate(max_mem=max(c_across(where(is.numeric))))
+
+
+fv_summarized=fv_summarized %>%
+ rowwise() %>%
+ mutate(main_mem=which.max(c_across(where(is.numeric))))
+fv_summarized$main_mem=classes[fv_summarized$main_mem]
+
+```
+
+
+```{r}
+ggplot(fv_summarized,aes(x=main_mem))+  geom_histogram(stat="count")+facet_wrap(.~condition)
+
+```
+
+
+
+```{r}
+ggplot(fv_summarized,aes(x=max_mem))+  geom_histogram()+facet_wrap(condition~main_mem)
+
+```
+
+
+
+
+```{r}
+```

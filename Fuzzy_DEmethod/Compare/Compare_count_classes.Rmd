@@ -1,0 +1,217 @@
+---
+title: "Compare results"
+output:
+  pdf_document: default
+date: "2022-11-17"
+---
+
+```{r }
+
+
+felix=read.csv2("../scripts/out/Detailed_0_VS_1_table.out",sep="\t")
+felix[,2:29]=apply(felix[,2:29],2,as.numeric)
+felix2=read.csv2("../scripts/out/felix.out",sep="\t")
+felix2[,-1]=apply(felix2[,-1],2,as.numeric)
+
+
+deseq=read.csv2("../input_alternative/DESeq.out",sep="\t")
+deseq[,-1]=apply(deseq[,-1],2,as.numeric)
+deseq$signif=deseq$ADJ.PVAL<0.05# & abs(deseq$log2FC)>1
+names(deseq)[c(2:4)]=paste0("deseq_",names(deseq)[c(2:4)])
+
+edger=read.csv2("../input_alternative/edgeR.out",sep="\t")
+edger[,-1]=apply(edger[,-1],2,as.numeric)
+edger$signif=edger$ADJ.PVAL<0.05# & abs(edger$log2FC)>1
+names(edger)[c(2:4)]=paste0("edger_",names(edger)[c(2:4)])
+
+felix=merge(felix,felix2,by.x="ID",by.y="GENE.ID",all=TRUE) # ,all=TRUE
+
+merged=merge(deseq,edger,by="GENE.ID",all=TRUE) # ,all=TRUE
+merged=merge(merged,felix,by.x="GENE.ID",by.y="ID",all=TRUE)
+
+
+
+trues=read.csv2("../input_alternative/trues.txt",sep="\t",header=FALSE)
+merged$benchmark.TRUE=merged$GENE.ID %in% trues$V1
+
+head(merged)
+```
+
+```{r,fig.width=16}
+library(ggplot2)
+library(ggpubr)
+
+plot_table=function(summary){
+table_summary=as.data.frame(table(pmin(summary$C1_main_membership,summary$C2_main_membership),summary$ICROSS_main_membership))
+  
+  print(
+    ggplot(table_summary,aes(x=Var1, y=Var2)) +
+      geom_tile(aes(fill=Freq))+
+      geom_text(aes(label = Freq))+
+      xlab("min C1 or C2 membership (3 is most consistent)")+
+      ylab("inter-cross main membership (3 is neutral)")
+  )
+  
+  
+  
+  table_summary=as.data.frame(table(pmin(summary$C1_main_membership,summary$C2_main_membership),summary$INTER_main_membership))
+  
+  print(
+    ggplot(table_summary,aes(x=Var1, y=Var2)) +
+      geom_tile(aes(fill=Freq))+
+      geom_text(aes(label = Freq))+
+      xlab("min C1 or C2 membership (3 is most consistent)")+
+      ylab("inter main membership (3 is neutral)")
+  )
+}
+
+
+plot_table_newcolor=function(summary){
+  table_summary=as.data.frame(table(pmin(summary$C1_main_membership,summary$C2_main_membership),summary$ICROSS_main_membership))
+  #table_summary=apply(table_summary,2,as.factor)
+  #colors=colorRampPalette(c("darkgreen", "lightgreen", "grey", "orange","red"))(5)
+  
+  colormapping=c("darkgreen", "lightgreen", "grey", "orange","red")
+  names(colormapping)=c("1","2","3","4","5")
+  
+  alphamapping=c(0.2, 0.4, 0.8)
+  names(alphamapping)=c("1","2","3")
+  
+    gg1= ggplot(table_summary,aes(x=Var1, y=Var2)) +
+    geom_tile(aes(fill=Var2,alpha=Var1))+
+    geom_text(aes(label = Freq,size=Freq))+#,size=6)+
+    theme(legend.position = "none")+
+    xlab("Consistency")+ scale_x_discrete(limits=c("1","2","3"),labels=c("non-consistent","questionable","consistent"))+
+    ylab("Effect")+ scale_y_discrete(limits=c("1","2","3","4","5"),labels=c("Strong down","Down","Neutral","Up","Strong up"))+
+    scale_fill_manual(values=colormapping)+
+    scale_alpha_manual(values=alphamapping)+
+    scale_size_continuous(range = c(5,7))+
+    theme_classic()+
+    theme(legend.position="none",axis.text.x= element_text(size=12),axis.text.y= element_text(size=12))+
+    ggtitle("FFC REP main membership")
+
+  
+  table_summary=as.data.frame(table(pmin(summary$C1_main_membership,summary$C2_main_membership),summary$INTER_main_membership))
+  
+  gg2= ggplot(table_summary,aes(x=Var1, y=Var2)) +
+    geom_tile(aes(fill=Var2,alpha=Var1))+
+    geom_text(aes(label = Freq,size=Freq))+#,size=6)+
+    theme(legend.position = "none")+
+    xlab("Consistency")+ scale_x_discrete(limits=c("1","2","3"),labels=c("non-consistent","questionable","consistent"))+
+    ylab("Effect")+ scale_y_discrete(limits=c("1","2","3","4","5"),labels=c("Strong down","Down","Neutral","Up","Strong up"))+
+    scale_fill_manual(values=colormapping)+
+    scale_alpha_manual(guide=FALSE,values=alphamapping)+
+    scale_size_continuous(range = c(5,7))+
+    theme_classic()+
+    theme(legend.position="none",axis.text.x= element_text(size=12),axis.text.y= element_text(size=12))+
+    ggtitle("FFC COND main membership")
+  print(ggarrange(gg1,gg2),)
+  
+}
+
+
+
+plot_table_newlabel=function(summary,col){
+  table_summary=as.data.frame(table(pmin(summary$C1_main_membership,summary$C2_main_membership),summary$ICROSS_main_membership))
+ 
+  
+  
+  table_summary_col=as.data.frame(table(pmin(summary[summary[[col]]==TRUE,]$C1_main_membership,summary[summary[[col]]==TRUE,]$C2_main_membership),summary[summary[[col]]==TRUE,]$ICROSS_main_membership))
+  names(table_summary_col)=c("Var1","Var2","Freq_col")
+  table_summary=merge(table_summary,table_summary_col,by=c("Var1","Var2"))
+  table_summary$label=paste0(table_summary$Freq_col,"/",table_summary$Freq)
+  
+  colormapping=c("darkgreen", "lightgreen", "grey", "orange","red")
+  names(colormapping)=c("1","2","3","4","5")
+  
+  alphamapping=c(0.2, 0.4, 0.8)
+  names(alphamapping)=c("1","2","3")
+  
+    gg1= ggplot(table_summary,aes(x=Var1, y=Var2)) +
+    geom_tile(aes(fill=Var2,alpha=Var1))+
+    geom_text(aes(label = label,size=Freq))+#,size=6)+
+    theme(legend.position = "none")+
+    xlab("Consistency")+ scale_x_discrete(limits=c("1","2","3"),labels=c("non-consistent","questionable","consistent"))+
+    ylab("Effect")+ scale_y_discrete(limits=c("1","2","3","4","5"),labels=c("Strong down","Down","Neutral","Up","Strong up"))+
+    scale_fill_manual(values=colormapping)+
+    scale_alpha_manual(values=alphamapping)+
+    scale_size_continuous(range = c(5,7))+
+    theme_classic()+
+    theme(legend.position="none",axis.text.x= element_text(size=12),axis.text.y= element_text(size=12))+
+    ggtitle("FFC REP main membership")
+
+  
+  table_summary=as.data.frame(table(pmin(summary$C1_main_membership,summary$C2_main_membership),summary$INTER_main_membership))
+  
+  table_summary_col=as.data.frame(table(pmin(summary[summary[[col]]==TRUE,]$C1_main_membership,summary[summary[[col]]==TRUE,]$C2_main_membership),summary[summary[[col]]==TRUE,]$INTER_main_membership))
+  names(table_summary_col)=c("Var1","Var2","Freq_col")
+  table_summary=merge(table_summary,table_summary_col,by=c("Var1","Var2"))
+  table_summary$label=paste0(table_summary$Freq_col,"/",table_summary$Freq)
+  
+  gg2= ggplot(table_summary,aes(x=Var1, y=Var2)) +
+    geom_tile(aes(fill=Var2,alpha=Var1))+
+    geom_text(aes(label = label,size=Freq))+#,size=6)+
+    theme(legend.position = "none")+
+    xlab("Consistency")+ scale_x_discrete(limits=c("1","2","3"),labels=c("non-consistent","questionable","consistent"))+
+    ylab("Effect")+ scale_y_discrete(limits=c("1","2","3","4","5"),labels=c("Strong down","Down","Neutral","Up","Strong up"))+
+    scale_fill_manual(values=colormapping)+
+    scale_alpha_manual(guide=FALSE,values=alphamapping)+
+    scale_size_continuous(range = c(5,7))+
+    theme_classic()+
+    theme(legend.position="none",axis.text.x= element_text(size=12),axis.text.y= element_text(size=12))+
+    ggtitle("FFC COND main membership")
+  print(ggarrange(gg1,gg2),)
+  
+}
+
+plot_table_newcolor(merged)
+```
+
+```{r,fig.width=16}
+
+plot_table_newlabel(merged,"deseq_signif")
+
+```
+
+```{r,fig.width=16}
+
+plot_table_newlabel(merged,"benchmark.TRUE")
+
+```
+```{r,fig.width=16}
+barplot(prop.table(table(merged$signal_membership)))
+table(merged$signal_membership,merged$benchmark.TRUE)
+for(i in sort(unique(merged$signal_membership))) plot_table_newlabel(merged[merged$signal_membership==i,],"benchmark.TRUE")
+
+```
+
+```{r,fig.width=16}
+
+ plot_table_newlabel(merged[merged$signal_membership %in% c(1,2,3,4,5),],"benchmark.TRUE")
+ plot_table_newlabel(merged[merged$signal_membership %in% c(5,6,7,8,9,10),],"benchmark.TRUE")
+
+```
+
+
+```{r,fig.width=16}
+
+ggplot(merged, aes(x=log2FC,y=ADJ.PVAL,color=benchmark.TRUE))+geom_point()+geom_hline(yintercept=0.05)+
+  facet_wrap(factor(effect_rep)~factor(consistency),ncol=3)+
+  scale_y_continuous(trans='log10')
+
+```
+```{r,fig.width=16}
+
+table(merged$ADJ.PVAL<0.05,merged$benchmark.TRUE)
+
+```
+
+
+
+```{r,fig.width=16}
+
+ggplot(merged[merged$ADJ.PVAL>0.05&merged$benchmark.TRUE==TRUE,], aes(x=log2FC,y=ADJ.PVAL,color=benchmark.TRUE))+geom_point()+geom_hline(yintercept=0.05)+
+  facet_wrap(factor(effect_rep)~factor(consistency),ncol=3)+
+  scale_y_continuous(trans='log10')
+
+```

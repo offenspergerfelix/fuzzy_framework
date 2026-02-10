@@ -1,0 +1,296 @@
+---
+title: "Untitled"
+author: "Felix Offensperger"
+date: "2024-06-20"
+output: html_document
+---
+
+```{r }
+library(tidyverse)
+library(ggbeeswarm)
+```
+
+
+```{r }
+dir_name="data/input_foldchanges/output/"
+
+files=list.files(dir_name)
+files=files[grepl("*Detailed",files)]
+file_names=unlist(lapply(files,function(x)gsub("_table.out","",gsub("Detailed_","",x))))
+results=lapply(paste0(dir_name,files),function(x)readr::read_tsv(x))
+
+names(results)=file_names
+for(x in file_names){
+  results[[x]]$comparison=x
+  
+  results[[x]]$strain=unlist(lapply(results[[x]]$comparison,function(x)gsub(".*_(.*)_.*_.*_VS_.*_VS_.*","\\1",x)))
+  results[[x]]$condition=unlist(lapply(results[[x]]$comparison,function(x)gsub(".*_(([0-9]+)_([0-9]+))_VS_.*","\\1",x)))
+}
+
+results_df=data.frame(do.call(rbind,results))
+```
+
+
+```{r }
+
+
+results_summarized=results_df%>%dplyr::group_by(comparison,strain,condition)%>% dplyr::count(consistency,effect_rep, sort = TRUE)
+results_summarized$field=factor(paste(results_summarized$consistency,results_summarized$effect_rep,sep=" - "),levels=unique(paste(results_summarized$consistency,results_summarized$effect_rep ,sep=" - ")))
+
+
+  colormapping=c("darkgreen", "lightgreen", "grey", "orange","red")
+  names(colormapping)=c("strong down","down","neutral","up","strong up")
+  
+
+
+#%>%filter(field%in%c("consistent - strong up","consistent - strong down","consistent - up","consistent - down"))
+ggplot(results_summarized,aes(x=condition,y=n))+geom_line(aes(group= field,color=effect_rep))+facet_grid(strain~.)+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))+
+    scale_color_manual(values=colormapping,labels=c("Strong down","Down","Neutral","Up","Strong up"))+
+  ggtitle("Number of genes per differential evaluation class")
+ggsave("plots/double_differential_n_de.pdf",
+        width = 15,
+        height = 10)
+```
+
+
+```{r }
+gene_selected="YFR053C"
+
+
+colordict<-c(
+"Wildtype"="#7CAE00",
+"HSF1.KD"="#00BA38",
+"MSN24.KO"="#C77CFF",
+"Double.KDKO"="#00BFC4",
+"reference"="red")
+
+
+
+reads=readr::read_tsv("data/input/complex_yeast_heatshock.tsv")
+reads_mapping=readr::read_tsv("data/input/condition.map",col_names = FALSE)
+names(reads_mapping)[1]="condition"
+reads_mapping_long=reads_mapping%>%pivot_longer(!condition,values_to="sample")
+
+gene_reads_vec=reads%>%filter(ID==gene_selected)
+gene_reads_df=data.frame(sample=names(gene_reads_vec)[-1],signals=unlist(gene_reads_vec[-1]))
+gene_reads_df=merge(gene_reads_df,reads_mapping_long,by="sample")
+gene_reads_df$strain=unlist(lapply(gene_reads_df$condition,function(x)gsub("(.*)_.*_.*$","\\1",x)))
+gene_reads_df$timetemp=unlist(lapply(gene_reads_df$condition,function(x)gsub(".*_(.*_.*)$","\\1",x)))
+gene_reads_df$strain[gene_reads_df$timetemp=="25_0"]="reference"
+gene_reads_df$signals=as.numeric(gene_reads_df$signals)
+gg1=ggplot(gene_reads_df,aes(x=condition,y=log2(signals+1),color=strain ))+geom_beeswarm()+
+  theme_minimal(
+    base_size = 30,
+  )+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1,size=10))+
+      scale_color_manual(values=colordict[unique(gene_reads_df$strain)])+
+  ggtitle("Transformation of signals to foldchanges\n and double differential foldchanges")
+
+
+
+
+fcs=readr::read_tsv("data/input_foldchanges/foldchanges.tsv")
+fcs_mapping=readr::read_tsv("data/input_foldchanges/condition.map",col_names = FALSE)
+fcs_pairs=readr::read_tsv("data/input_foldchanges/condition.pairs",col_names = FALSE)
+names(fcs_mapping)[1]="condition"
+fcs_mapping_long=fcs_mapping%>%pivot_longer(!condition,values_to="sample")
+
+gene_fc_vec=fcs%>%filter(ID==gene_selected)
+gene_fc_df=data.frame(sample=names(gene_fc_vec)[-1],fcs=unlist(gene_fc_vec[-1]))
+gene_fc_df=merge(gene_fc_df,fcs_mapping_long,by="sample")
+gene_fc_df$strain=unlist(lapply(gene_fc_df$condition,function(x)gsub(".*_(.*)_.*_.*$","\\1",x)))
+gene_fc_df$fcs=as.numeric(gene_fc_df$fcs)
+gene_fc_df$strain[gene_fc_df$strain=="Wildtype"]="reference"
+
+gg2=ggplot(gene_fc_df,aes(x=condition,y=fcs,color=strain ))+geom_beeswarm()+
+  theme_minimal(
+    base_size = 30,
+  )+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1,size=10))+
+    scale_color_manual(values=colordict[unique(gene_fc_df$strain)])
+
+
+
+
+
+
+mapping_new=list()
+samples_new=list()
+
+for(i in 1:nrow(fcs_pairs)){
+  
+  comp=fcs_pairs[i,]
+  s1=as.character(fcs_mapping[fcs_mapping[,1]==comp[[1]],-1])
+  samples1=fcs%>%dplyr::select(all_of(s1))
+
+  s2=as.character(fcs_mapping[fcs_mapping[,1]==comp[[2]],-1])
+  samples2=fcs%>%dplyr::select(all_of(s2))
+
+  
+  foldchanges=do.call(cbind,apply(samples1,2,function(x) x-samples2 ))
+  samples_new[[i]]=foldchanges
+  
+  mapping_new[[i]]=c(paste0(comp,collapse = "_VS_"),names(foldchanges))
+}
+samples_new=as.data.frame(cbind(data.frame(ID=fcs$ID),do.call(cbind,samples_new)))
+mapping_new=as.data.frame(do.call(rbind,mapping_new))
+
+
+
+names(mapping_new)[1]="condition"
+fcfcs_mapping_long=mapping_new%>%pivot_longer(!condition,values_to="sample")
+
+gene_fcfc_vec=samples_new%>%filter(ID==gene_selected)
+gene_fcfc_df=data.frame(sample=names(gene_fcfc_vec)[-1],fcfcs=unlist(gene_fcfc_vec[-1]))
+gene_fcfc_df=merge(gene_fcfc_df,fcfcs_mapping_long,by="sample")
+gene_fcfc_df$strain=unlist(lapply(gene_fcfc_df$condition,function(x)gsub("(.*)_.*_.*_VS_.*_VS_.*_VS_.*_.*$","\\1",x)))
+gene_fcfc_df$fcfcs=as.numeric(gene_fcfc_df$fcfcs)
+
+gg3=ggplot(gene_fcfc_df,aes(x=condition,y=fcfcs,color=strain ))+geom_beeswarm()+
+  theme_minimal(
+    base_size = 30,
+  )+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1,size=10))+
+    scale_color_manual(values=colordict[unique(gene_fc_df$strain)])
+
+
+
+
+
+  gg <-cowplot::plot_grid(gg1, gg2,gg3, ncol = 1, align = "v", axis = "t", rel_heights = c(1/3, 1/3,1/3))
+  
+
+ggsave("plots/double_differential_signaltofcs.pdf",
+        width = 15,
+        height = 25)
+
+gg
+```
+
+```{r }
+
+yeastract=readr::read_tsv("data/yeastract2019-flat-file.tsv")
+names(yeastract) <- c( "Regulator_systematic", "Regulator_standard", "Target_systematic", "Target_standard",
+"Id", "Date", "Environment", "Regulation", "Type", "Method")
+
+
+
+msn24_targets=unique(unlist(yeastract%>%filter(Regulator_standard %in% c("MSN2","MSN4") )%>% select(Target_systematic)))
+hsf1_targets=unique(unlist(yeastract%>%filter(Regulator_standard %in% c("HSF1") )%>% select(Target_systematic)))
+
+results_subset=results_df%>%filter(ID %in% union(msn24_targets,hsf1_targets))
+results_subset$regulator=rep(NA,nrow(results_subset))
+results_subset$regulator[results_subset$ID %in% msn24_targets]="MSN2/4"
+results_subset$regulator[results_subset$ID %in% hsf1_targets]="HSF1"
+results_subset$regulator[results_subset$ID %in% intersect(msn24_targets,hsf1_targets)]="Both"
+
+
+results_summarized=results_subset%>%dplyr::group_by(comparison,strain,condition,regulator)%>% dplyr::count(consistency,effect_rep, sort = TRUE)
+results_summarized$field=factor(paste(results_summarized$consistency,results_summarized$effect_rep,sep=" - "),levels=unique(paste(results_summarized$consistency,results_summarized$effect_rep ,sep=" - ")))
+
+
+ggplot(results_summarized,aes(x=condition,y=n))+geom_line(aes(group= field,color=field))+facet_grid(regulator~strain,scale="free_y")+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))+
+  ggtitle("Number of genes per differential evaluation class")
+
+
+
+```
+
+
+```{r }
+solis_genes = c("YAL005C", "YBR101C", "YDR171W", "YDR214W", "YDR258C", "YFL016C", "YGR142W", "YLL024C", "YLL026W", "YLR216C", "YMR186W", "YNL007C", "YNL064C", "YNL281W", "YOR027W", "YOR298C-A", "YPL240C", "YPR158W")
+
+solis_overlap=list()
+for(x in file_names){
+  solis_overlap[[x]]=results[[x]][results[[x]]$ID %in% solis_genes,]
+}
+overlap_df=do.call(rbind,solis_overlap)
+
+
+
+
+  
+  
+plot_result_overconditiond=function(summary){
+  table_summary=data.frame(ID=summary$ID,consistency=pmin(summary$C1_main_membership,summary$C2_main_membership),fc_rep=summary$ICROSS_main_membership,comparison=summary$comparison,strain=summary$strain)
+  #table_summary=apply(table_summary,2,as.factor)
+  #colors=colorRampPalette(c("darkgreen", "lightgreen", "grey", "orange","red"))(5)
+  
+  colormapping=c("darkgreen", "lightgreen", "grey", "orange","red")
+  names(colormapping)=c("1","2","3","4","5")
+  
+  alphamapping=c(0.1, 0.4, 0.8)
+  names(alphamapping)=c("1","2","3")
+  
+  table_summary$fc_rep=factor(table_summary$fc_rep)
+  table_summary$consistency=factor(table_summary$consistency)
+  table_summary$ID=factor(table_summary$ID,levels=unique(table_summary$ID))
+
+   ggplot(table_summary,aes(x=comparison, y=ID)) +
+    geom_point(aes(color=fc_rep,alpha=consistency),size=5)+
+    xlab("Consistency")+# scale_x_discrete(limits=c("1","2","3"),labels=c("non-consistent","questionable","consistent"))+
+    ylab("Effect")+ #scale_y_discrete(limits=c("1","2","3","4","5"),labels=c("Strong down","Down","Neutral","Up","Strong up"))+
+    scale_color_manual(values=colormapping,labels=c("Strong down","Down","Neutral","Up","Strong up"))+
+    scale_alpha_manual(values=alphamapping,labels=c("non-consistent","questionable","consistent"))+
+    #scale_size_continuous(range = c(5,7))+
+    theme_minimal(
+    base_size = 30,
+  )+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1,size=10))+
+    ggtitle("FFC REP main membership")+facet_grid(.~strain,scales="free_x")
+  
+  
+
+  
+}
+
+plot_result_overconditiond(overlap_df)
+ggsave("plots/double_differential_solis_genes.pdf",
+        width = 15,
+        height = 15)
+
+```
+
+
+
+```{r }
+
+pathway_id="sce03010"
+pathways  <- KEGGREST::keggLink("pathway", "sce") %>% 
+    tibble(pathway = ., eg = sub("sce:", "", names(.)))
+
+
+names(pathways)=c("term","gene")
+
+pw_genes = pathways$gene[pathways$term==paste0("path:",pathway_id)]
+
+pw_overlap=list()
+for(x in file_names){
+  pw_overlap[[x]]=results[[x]][results[[x]]$ID %in% pw_genes,]
+}
+overlap_df=do.call(rbind,pw_overlap)
+
+library(tidyverse)
+
+numeric_df <- overlap_df %>%
+  select(ends_with("ICROSS_main_membership"))
+
+dist_mat <- dist(numeric_df)
+
+hc <- hclust(dist_mat, method = "ward.D2")
+
+overlap_df_sorted <- overlap_df[hc$order, ]
+
+
+
+plot_result_overconditiond(overlap_df_sorted)+theme(axis.text.y = element_text(size=10))
+
+
+
+ggsave(paste0("plots/double_differential_",pathway_id,".pdf"),
+        width = 20,
+        height = 30)
+
+```

@@ -1,0 +1,230 @@
+---
+title: "Untitled"
+author: "Felix Offensperger"
+date: "2024-06-20"
+output: html_document
+---
+
+```{r }
+
+library(tidyverse)
+library(DESeq2)
+library(UpSetR)
+library(data.table)
+
+ROOT <- normalizePath("..", mustWork = FALSE)
+OUT_DIR <- file.path(ROOT, "Fuzzy_evaluation", "outputs")
+dir.create(OUT_DIR, showWarnings = FALSE, recursive = TRUE)
+
+
+
+
+vulcano=function(resultsObject,title){
+  par(mar=c(5,5,5,5), cex=1.0, cex.main=1.4, cex.axis=1.4, cex.lab=1.4)
+  
+  with(resultsObject, plot(log2FoldChange, -log10(padj), pch=20, main=paste("Volcano plot\n",title), cex=1.0, xlab=bquote(~Log[2]~fold~change), ylab=bquote(~-log[10]~Q~adj~value)))
+  with(subset(resultsObject, padj<0.05 & abs(log2FoldChange)>1), points(log2FoldChange, -log10(padj), pch=20, col="red", cex=0.5))
+  
+
+  abline(v=0, col="black", lty=3, lwd=1.0)
+  abline(v=-1, col="black", lty=4, lwd=2.0)
+  abline(v=1, col="black", lty=4, lwd=2.0)
+  abline(h=-log10(0.05), col="black", lty=4, lwd=2.0)
+}
+
+
+# Read in data
+data=readr::read_tsv("data/complex_yeast_heatshock.tsv")
+mapping=readr::read_tsv("data/sample_mapping.tsv")
+
+# Compare references
+# Here we take the 25_0 time points and compare each knockout/down to the wildtype
+
+
+mapping$condition = paste0(mapping$temperature, "_", mapping$time)
+condition = unique(mapping$condition)
+knockouts = unique(mapping$knockout)
+comparisons = knockouts#[knockouts != "Wildtype"] 
+condition = condition[condition != "25_0"]
+
+deseq_results_list=list()
+
+for (knock in comparisons){
+  ref = mapping %>% filter(knockout == knock & temperature == "25" & time == "0")
+  ref_string = paste0(knock, "_", "25", "_", "0")
+  mapping_knock = mapping %>% filter(knockout == knock)
+  
+  for (con in condition){
+    mapping_comparison = mapping_knock  %>% filter(condition == con) 
+    mapping_comparison = rbind(mapping_comparison, ref)
+    count_data_comparison = as.data.frame(data %>% dplyr::select(mapping_comparison$sample))
+    rownames(count_data_comparison)=data$gene_id
+    
+    dds <- DESeqDataSetFromMatrix(countData = count_data_comparison,
+                                  colData = mapping_comparison,
+                                  design= ~ condition)
+    dds <- DESeq(dds)
+    res <- results(dds)
+    temp <- as.data.frame(res)
+    deseq_results_list[[paste0(knock, "_", con,"_VS_",ref_string    )]]=temp
+  }
+}
+
+deseq_signif_list=lapply(deseq_results_list, function(x)subset(x, padj<0.05 & abs(log2FoldChange)>1))
+
+deseq_signif_up=lapply(deseq_results_list, function(x)subset(x, padj<0.05 & (log2FoldChange)>1))
+genes_signif_up=lapply(deseq_signif_up,function(x)rownames(x))
+
+number_signif=rbindlist(lapply(names(deseq_signif_list),function(x)cbind(as.data.frame(table(sign(deseq_signif_list[[x]]$log2FoldChange))),name=x)))
+ggplot(number_signif,aes(x=Var1,y=Freq,fill=Var1))+geom_bar(stat="identity")+facet_wrap(~name)
+ggsave(file.path(OUT_DIR, "reschke_n_signif.pdf"), width = 14, height = 10)
+genes_signif=lapply(deseq_signif_list,function(x)rownames(x))
+
+pdf(file = file.path(OUT_DIR, "reschke_upset_signif.pdf")) # or other device
+
+upset(fromList(genes_signif), order.by = "freq",nsets = 16)
+
+dev.off()
+
+
+```
+
+
+```{r}
+kk <- clusterProfiler::enrichKEGG(gene= genes_signif[[1]],
+organism ='sce',
+pvalueCutoff = 0.05)
+```
+
+
+```{r }
+dir_name="data/input/output/"
+
+files=list.files(dir_name)
+files=files[grepl("*Detailed",files)]
+file_names=unlist(lapply(files,function(x)gsub("_table.out","",gsub("Detailed_","",x))))
+results=lapply(paste0(dir_name,files),function(x)readr::read_tsv(x))
+names(results)=file_names
+for(x in file_names){
+  results[[x]]$comparison=x
+  
+  results[[x]]$strain=unlist(lapply(results[[x]]$comparison,function(x)gsub("_.*$","",x)))
+  results[[x]]$condition=unlist(lapply(results[[x]]$comparison,function(x)gsub(".*_(([0-9]+)_([0-9]+))_VS_.*","\\1",x)))
+}
+
+results_df=data.frame(do.call(rbind,results))
+```
+
+
+```{r }
+
+
+results_summarized=results_df%>%dplyr::group_by(comparison,strain,condition)%>% dplyr::count(consistency,effect_rep, sort = TRUE)
+results_summarized$field=factor(paste(results_summarized$consistency,results_summarized$effect_rep,sep=" - "),levels=unique(paste(results_summarized$consistency,results_summarized$effect_rep ,sep=" - ")))
+
+ggplot(results_summarized,aes(x=field,y=n))+geom_line(aes(group= comparison,color=condition))+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))
+
+ggplot(results_summarized%>%filter(field%in%c("consistent - strong up","consistent - strong down")),aes(x=condition,y=n))+geom_line(aes(group= field,color=field))+facet_grid(strain~.)+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))+
+  ggtitle("Number of genes per differential evaluation class")
+
+ggsave("plots/reschke_comparison_fuzzyresults.pdf",
+        width = 10,
+        height = 5)
+
+
+```
+
+
+
+```{r }
+solis_genes = c("YAL005C", "YBR101C", "YDR171W", "YDR214W", "YDR258C", "YFL016C", "YGR142W", "YLL024C", "YLL026W", "YLR216C", "YMR186W", "YNL007C", "YNL064C", "YNL281W", "YOR027W", "YOR298C-A", "YPL240C", "YPR158W")
+
+solis_overlap=list()
+for(x in file_names){
+  solis_overlap[[x]]=results[[x]][results[[x]]$ID %in% solis_genes,]
+}
+overlap_df=do.call(rbind,solis_overlap)
+
+plot_result_overconditiond=function(summary){
+  table_summary=data.frame(ID=summary$ID,consistency=pmin(summary$C1_main_membership,summary$C2_main_membership),fc_rep=summary$ICROSS_main_membership,comparison=summary$comparison,strain=summary$strain)
+  #table_summary=apply(table_summary,2,as.factor)
+  #colors=colorRampPalette(c("darkgreen", "lightgreen", "grey", "orange","red"))(5)
+  
+  colormapping=c("darkgreen", "lightgreen", "grey", "orange","red")
+  names(colormapping)=c("1","2","3","4","5")
+  
+  alphamapping=c(0.1, 0.4, 0.8)
+  names(alphamapping)=c("1","2","3")
+  
+  table_summary$fc_rep=factor(table_summary$fc_rep)
+  table_summary$consistency=factor(table_summary$consistency)
+
+   ggplot(table_summary,aes(x=comparison, y=ID)) +
+    geom_point(aes(color=fc_rep,alpha=consistency),size=5)+
+    xlab("Consistency")+# scale_x_discrete(limits=c("1","2","3"),labels=c("non-consistent","questionable","consistent"))+
+    ylab("Effect")+ #scale_y_discrete(limits=c("1","2","3","4","5"),labels=c("Strong down","Down","Neutral","Up","Strong up"))+
+    scale_color_manual(values=colormapping,labels=c("Strong down","Down","Neutral","Up","Strong up"))+
+    scale_alpha_manual(values=alphamapping,labels=c("non-consistent","questionable","consistent"))+
+    #scale_size_continuous(range = c(5,7))+
+    theme_classic()+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))+
+    ggtitle("FFC REP main membership")+facet_grid(.~strain,scales="free_x")
+  
+  
+
+  
+}
+
+plot_result_overconditiond(overlap_df)
+ggsave("plots/reschke_comparison_to_solis.pdf",
+        width = 10,
+        height = 5)
+```
+
+
+```{r }
+
+paper_genes = c("YFR053C","YCL040W","YOR347C","YDR001C","YPR160W","YMR250W","YBR183W","YGL037C","YGR161C","YPR036W-A")
+
+paper_overlap=list()
+for(x in file_names){
+  paper_overlap[[x]]=results[[x]][results[[x]]$ID %in% paper_genes,]
+}
+overlap_df=do.call(rbind,paper_overlap)
+
+
+plot_result_overconditiond(overlap_df)
+ggsave("plots/reschke_comparison_to_paper_genes.pdf",
+        width = 10,
+        height = 15)
+
+```
+
+
+
+```{r }
+
+deseq_overlap=list()
+for(x in file_names){
+  deseq_called=genes_signif[[x]]
+  deseq_overlap[[x]]=results[[x]][results[[x]]$ID %in% deseq_called,]
+}
+overlap_df=do.call(rbind,deseq_overlap)
+overlap_summarized=overlap_df%>%dplyr::group_by(comparison,strain,condition)%>% dplyr::count(consistency,effect_rep, sort = TRUE)
+overlap_summarized$field=factor(paste(overlap_summarized$consistency,overlap_summarized$effect_rep,sep=" - "),levels=unique(paste(overlap_summarized$consistency,overlap_summarized$effect_rep,sep=" - ")))
+
+ggplot(overlap_summarized,aes(x=field,y=n))+geom_line(aes(group= comparison,color=condition))+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))+ggtitle("Number of significant differential genes in the evalutation classes")
+
+
+ggsave("plots/reschke_comparison_to_deseq.pdf",
+        width = 10,
+        height = 5)
+```
+
+
+
+
+

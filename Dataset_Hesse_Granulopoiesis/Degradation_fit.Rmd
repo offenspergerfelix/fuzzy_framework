@@ -1,0 +1,160 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+```{r}
+
+
+library(tidyverse)
+library(ggridges)
+
+mirna= readr::read_csv("data/exp_mic.csv")
+names(mirna)[1]="sample"
+
+mapping_mirna=data.frame(sample=mirna$sample,condition=gsub("_.*","",mirna$sample))
+
+rna= readr::read_csv("data/exp_mrn.csv")
+names(rna)[1]="sample"
+
+mapping_rna=data.frame(sample=rna$sample,condition=gsub("_.*","",rna$sample))
+
+
+mapping_mirna=mapping_mirna%>%mutate(condition=recode(condition,'eB' = 'B', 'lB' = 'B','eMC' = 'MC','lMC' = 'MC' ))
+conditions=c("MB", "MC","MM","B","S" ,"PMN")  
+
+mapping_mirna$ncond=match(mapping_mirna$condition,conditions)
+```
+
+
+```{r}
+mir=colnames(mirna)[4]
+
+aic_list=list()
+fit_list=list()
+for (mir in colnames(mirna)[-1] ){
+  print(mir)
+data=na.omit(data.frame(x= mapping_mirna$ncond, y=unlist(mirna[mir])))
+data=data%>%arrange(x)#%>%mutate(y=y-mean(y))
+
+# data = data.frame with x & y col names; fm = model fit; main = string shown above plot
+Plot <- function(data, fm, main) {
+  plot(y ~ x, data, pch = 20)
+  lines(fitted(fm) ~ x, data, col = "red")
+  legend("topright", bty = "n", cex = 0.7, legend = capture.output(fm))
+  title(main = paste(mir,"\n",main, "- AIC:", round(AIC(fm), 2)))
+}  
+
+# 3 parameter model
+ # omit .lin parameter; plinear will add it automatically
+tryCatch({
+  
+fo3 <- y ~ 1/(b + x^c)
+fm3 <- nls(fo3, data = data, start = list(b = 1, c = 1), alg = "plinear")
+
+Plot(data, fm3, "3 parameters")
+fit_list[[mir]]=(fm3)
+
+aic_list[[mir]]=AIC(fm3)
+
+ #one parameter model
+
+fo1 <- y ~ 1 / (1 + x^c)
+fm1 <- nls(fo1, data, start = list(c = 1))
+Plot(data, fm1, "1 parameter")
+
+
+
+},
+error=function(error_message) {})
+}
+
+
+#par(read.only = opar)
+
+
+```
+```{r}
+mirna_long=mirna%>%pivot_longer(!sample,names_to = "mirna",values_to="value")
+
+mirna_long$ncond=mapping_mirna$ncond[match(mirna_long$sample,mapping_mirna$sample)]
+
+ggplot(mirna_long%>%filter(mirna=="hsa-miR-1976"),aes(x=as.factor(ncond),y=value))+geom_boxplot()
+```
+
+
+```{r}
+hist(unlist(aic_list))
+
+coefs=lapply(fit_list,coef)
+coefsc=unlist(lapply(coefs,function(x)x["c"]))
+
+plot(unlist(aic_list),coefsc)
+```
+
+
+```{r}
+
+
+
+mirna_long=mirna%>%pivot_longer(!sample,names_to="feature",values_to = "value")
+mirna=na.omit(mirna)
+mirna_long=merge(mirna_long,mapping_mirna,by="sample")
+mirna_long_condition=mirna_long%>%group_by(feature,condition)%>%summarise(mean_value=mean(value))
+mirna_condition=mirna_long_condition%>%pivot_wider(names_from=condition,values_from=mean_value)
+mirna_long_condition=mirna_long_condition%>%group_by(feature)%>%mutate(rel_value=mean_value-mean(mean_value))
+
+rna_long=rna%>%pivot_longer(!sample,names_to="feature",values_to = "value")
+rna_long=merge(rna_long,mapping_rna,by="sample")
+rna_long_condition=rna_long%>%group_by(feature,condition)%>%summarise(mean_value=mean(value))
+rna_condition=rna_long_condition%>%pivot_wider(names_from=condition,values_from=mean_value)
+
+fc_list=list()
+comps=c()
+for(c in seq_along(conditions)[-1]){
+  c1=conditions[c-1]
+  c2=conditions[c]
+  
+  fc_list[[c-1]]=data.frame(feature=rna_condition$feature,fc=unlist(rna_condition[,c2])-unlist(rna_condition[,c1]),comp=paste(c1,c2,sep="_vs_"))
+  
+  comps=c(comps,paste(c1,c2,sep="_vs_"))
+}
+fcs=do.call(rbind,fc_list)
+ggplot(fcs%>%filter(feature=="ENSG00000197081")%>%mutate(comp=factor(comp,levels=comps)),aes(x=comp,y=fc))+geom_boxplot()
+
+
+mirna_long_condition$ncond=match(mirna_long_condition$condition,conditions)
+fcs$ncond=match(fcs$comp,comps)
+
+
+
+library(ceRNAnetsim)
+data ("mirtarbasegene")
+mirtarbasegene$miRNA=gsub("miR","mir",mirtarbasegene$miRNA)
+mirtarbasegene$TYPE="suppressor"
+
+
+mems=readr::read_csv("./edge_pattern_membership.tsv")
+
+mems=mems%>%filter(membership==1)
+edges=mems%>%separate(features,into=c("miRNA","Target"),sep=" -\\| ")
+
+annot=readr::read_csv("data/fan_complete.csv")
+
+fcs$symbol=annot$SYMBOL[match(fcs$feature,annot$ENSG)]
+
+
+mirtarbasegene=mirtarbasegene%>%filter(miRNA %in%mirna_long_condition$feature &Target%in%fcs$symbol )
+
+reg_list=apply(edges,MARGIN = 1,function(x){
+  tempmirna=mirna_long_condition%>%filter(feature==x[["miRNA"]])
+  temprna=fcs%>%filter(symbol==x[["Target"]])#"IGF2R")
+  temp=merge(tempmirna,temprna,by="ncond")
+  if(nrow(temp>0))return(temp)
+})
+regulations=do.call(rbind,reg_list)
+
+
+ggplot(regulations,aes(x=rel_value,y=fc))+geom_point()
+
+```

@@ -1,0 +1,321 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+```{r}
+
+library(tidyverse)
+library(DESeq2)
+library(UpSetR)
+library(data.table)
+
+ROOT <- normalizePath("..", mustWork = FALSE)
+OUT_DIR <- file.path(ROOT, "Fuzzy_evaluation", "outputs")
+dir.create(OUT_DIR, showWarnings = FALSE, recursive = TRUE)
+
+
+
+
+vulcano=function(resultsObject,title){
+  par(mar=c(5,5,5,5), cex=1.0, cex.main=1.4, cex.axis=1.4, cex.lab=1.4)
+  
+  with(resultsObject, plot(log2FoldChange, -log10(padj), pch=20, main=paste("Volcano plot\n",title), cex=1.0, xlab=bquote(~Log[2]~fold~change), ylab=bquote(~-log[10]~Q~adj~value)))
+  with(subset(resultsObject, padj<0.05 & abs(log2FoldChange)>1), points(log2FoldChange, -log10(padj), pch=20, col="red", cex=0.5))
+  
+
+  abline(v=0, col="black", lty=3, lwd=1.0)
+  abline(v=-1, col="black", lty=4, lwd=2.0)
+  abline(v=1, col="black", lty=4, lwd=2.0)
+  abline(h=-log10(0.05), col="black", lty=4, lwd=2.0)
+}
+
+
+# Read in data
+data=readr::read_tsv("data/complex_yeast_heatshock.tsv")
+mapping=readr::read_tsv("data/sample_mapping.tsv")
+
+# Compare references
+# Here we take the 25_0 time points and compare each knockout/down to the wildtype
+
+
+mapping$condition = paste0(mapping$temperature, "_", mapping$time)
+condition = unique(mapping$condition)
+knockouts = unique(mapping$knockout)
+comparisons = knockouts#[knockouts != "Wildtype"] 
+condition = condition[condition != "25_0"]
+
+deseq_results_list=list()
+
+for (knock in comparisons){
+  ref = mapping %>% filter(knockout == knock & temperature == "25" & time == "0")
+  ref_string = paste0(knock, "_", "25", "_", "0")
+  mapping_knock = mapping %>% filter(knockout == knock)
+  
+  for (con in condition){
+    mapping_comparison = mapping_knock  %>% filter(condition == con) 
+    mapping_comparison = rbind(mapping_comparison, ref)
+    count_data_comparison = as.data.frame(data %>% dplyr::select(mapping_comparison$sample))
+    rownames(count_data_comparison)=data$gene_id
+    
+    dds <- DESeqDataSetFromMatrix(countData = count_data_comparison,
+                                  colData = mapping_comparison,
+                                  design= ~ condition)
+    dds <- DESeq(dds)
+    res <- results(dds)
+    results_df <- as.data.frame(res)
+    deseq_results_list[[paste0(knock, "_", con , "_VS_",  ref_string )]]=res
+  }
+}
+
+deseq_signif_list=lapply(deseq_results_list, function(x)subset(x, padj<0.05 & abs(log2FoldChange)>1))
+
+number_signif=rbindlist(lapply(names(deseq_signif_list),function(x)cbind(as.data.frame(table(sign(deseq_signif_list[[x]]$log2FoldChange))),name=x)))
+ggplot(number_signif,aes(x=Var1,y=Freq,fill=Var1))+geom_bar(stat="identity")+facet_wrap(~name)
+
+genes_signif=lapply(deseq_signif_list,function(x)rownames(x))
+upset(fromList(genes_signif), order.by = "freq",nsets = 16)
+
+
+
+
+```
+
+```{r}
+source("../Fuzzifier_tidyverse/fuzzifier.R")
+
+pathways=clusterProfiler::read.gmt("data/YEAST_MSIGDB_REACTOME_ENSEMBL_221110.gmt")
+
+
+```
+
+```{r}
+library(KEGGREST)
+library(tidyverse)
+
+# Get all yeast pathways
+kegg_pathways <- keggList("pathway", "sce")
+
+# Convert to a dataframe
+pathway_df <- tibble(
+  Term = names(kegg_pathways),
+  Description = unname(kegg_pathways)
+)
+
+# Apply function to all pathways
+kegg_gene_data <- map_dfr(pathway_df$Term, get_kegg_genes)
+
+
+pathways=kegg_gene_data
+
+```
+
+```{r}
+deseq_pw=lapply(deseq_results_list, function(x){
+  x=as.data.frame(x)
+  x$padj[is.na(x$padj)]=1
+   
+  x[x$padj<0.05,2]=0
+
+  #x[,2]=x[,2]*(1-x$padj)
+  x
+  })
+
+fc_params=list(c(-11,-10,0),c(-10,0,10),c(0,10,11))
+fc=generate_fuzzy_concepts(params=fc_params)
+deseq_fv=lapply(names(deseq_pw),function(x){
+  temp=deseq_pw[[x]]
+  temp$id=rownames(temp)
+  temp$condition=x
+    fuzzify_data(temp,params=fc_params,type="tri",col_value="log2FoldChange",col_features="id",col_condition="condition")
+
+}
+  
+  )
+
+```
+
+
+
+```{r}
+#fv_results=deseq_fv[[1]]
+#fv_results=fv_results %>% subset(set=="FC2")
+compute_pvalues=function(pw_freq){
+  pw_zscore=rep(0,length(pw_freq))
+  pw_zscore[pw_freq!=0]=(pw_freq[pw_freq!=0]-mean(pw_freq[pw_freq!=0]))/sd(pw_freq[pw_freq!=0])
+  
+  cdf=ecdf(abs(pw_zscore))
+  pval=unlist(lapply(pw_zscore,function(x)1-cdf(x)))
+  
+  pval_curve=unlist(lapply(seq(min(pw_zscore),max(pw_zscore),by=0.1),function(x)1-cdf(x)))
+  first_significant_id <- which(pval_curve < 0.05)[1]
+  first_significant_z= seq(min(pw_zscore),max(pw_zscore),by=0.1)[first_significant_id]
+  gg=ggplot(data.frame(pw_zscore), aes(x = pw_zscore)) +
+      geom_histogram(binwidth = 0.2, fill = "skyblue", color = "black", alpha = 0.7) 
+      labs(title = "Histogram of pw_zscore with pval cutoff",
+           x = "pw_zscore", y = "Frequency") +
+      theme_minimal()
+    
+  if(!is.na(first_significant_z)){
+    gg=gg+
+      geom_vline(xintercept = first_significant_z, color = "red", linetype = "dashed", size = 1) +
+      annotate("text", x = first_significant_z, y = -1, label = paste("Z =", round(first_significant_z, 2)), color = "red", hjust = -0.2) 
+  }
+  print(
+    gg
+  )
+  pval[pw_zscore<0]=1
+  return(pval)
+}
+
+get_pathway_memberships=function(fv_results,pathways){
+    memberships_pw=data.frame(matrix(ncol = 5, nrow = 0))
+    names(memberships_pw)=c("pw_name","pw_freq","pw_membership","pw_size","set_membership")
+    for(p in unique(unlist(pathways[,1]))){
+      genes=unlist(pathways[pathways[,1]==p,2])
+      #if(p== unique(unlist(pathways[,1]))[1])print(genes)
+      n_genes=length(genes)
+      membership_pw=sum(fv_results$membership[fv_results$features %in% genes])
+      membership_set=sum(fv_results$membership)
+      freq=membership_pw/n_genes
+      memberships_pw[nrow(memberships_pw)+1,]=c(p,freq,membership_pw,n_genes,membership_set)
+    }
+    memberships_pw[,-1]=apply(memberships_pw[,-1],2,as.numeric)
+  memberships_pw$p_value=compute_pvalues(memberships_pw$pw_freq)
+  memberships_pw$p_adjusted=p.adjust(memberships_pw$p_value, method="BH")
+
+  return(memberships_pw)
+}
+
+diff_fv=lapply(deseq_fv,function(x){
+  if(!("signal_in" %in% names(x))){
+    x$signal_in <- x$signal
+  }
+  x %>%
+    filter(set %in% c("FC0")) %>%
+    group_by(features, condition) %>%
+    summarise(set="diff", membership=sum(membership), signal=mean(signal), signal_in=mean(signal_in), .groups="keep") %>%
+    ungroup()
+})
+
+pathway_memberships=lapply(diff_fv,function(x) get_pathway_memberships(x ,pathways))
+names(pathway_memberships)=names(deseq_signif_list)
+pathway_memberships_df=rbindlist(lapply(names(pathway_memberships),function(x)cbind(pathway_memberships[[x]],data.frame(name=x))))
+
+
+```
+
+
+```{r}
+
+
+pathway_memberships_signif=lapply(pathway_memberships, function(x)subset(x, p_adjusted<0.05))
+
+n_signif=do.call(rbind,lapply(pathway_memberships_signif,nrow))
+
+pw_signif=lapply(pathway_memberships_signif,function(x)(x$pw_name))
+upset(fromList(pw_signif), order.by = "freq",nsets=length(pw_signif)+1,mb.ratio = c(0.4, 0.6))
+
+
+
+pathway_memberships_df %>% dplyr::group_by(pw_name) %>% dplyr::summarise(mean=mean(pw_freq)) %>% dplyr::arrange(desc(mean))
+
+
+
+```
+
+```{r}
+pathway_memberships_cond=lapply(names(pathway_memberships),function(x){
+  temp=pathway_memberships[[x]]
+  temp$condition=x
+  temp
+})
+
+enrichresults=do.call(rbind,pathway_memberships_cond)
+enrichresults$pw_name=pathway_df$Description[match(enrichresults$pw_name,pathway_df$Term)]
+
+enrichresults=enrichresults%>%group_by(pw_name)%>%mutate(keep=any(p_value<0.05))
+
+enrichresults_filtered=enrichresults%>%filter(keep==TRUE)
+
+enrichresults_filtered=enrichresults%>%filter(p_value<0.05)
+
+
+
+
+data_matrix <- enrichresults_filtered %>%dplyr::select(condition,pw_name,pw_freq)%>%
+  pivot_wider(names_from = condition, values_from = pw_freq, values_fill = 0) %>% column_to_rownames("pw_name") 
+
+data_matrix[data_matrix>0]=1
+# Perform hierarchical clustering
+row_order <- hclust(dist(data_matrix),method="ward.D2")$order
+col_order <- hclust(dist(t(data_matrix)),method="ward.D2")$order
+
+# Reorder data based on clustering
+enrichresults_filtered <- enrichresults_filtered %>%
+  mutate(
+    pw_name = factor(pw_name, levels = rownames(data_matrix)[row_order]),
+    condition = factor(condition, levels = colnames(data_matrix)[col_order])
+  )
+
+
+
+
+enrichresults_filtered=enrichresults_filtered %>% 
+  mutate(significant = case_when(
+   (p_adjusted)>0.05 ~ "non-significant",
+    (p_adjusted)<=0.05 &(p_adjusted)>0.0001 ~ "significant",
+    TRUE ~ "very_significant"
+  )
+)
+
+colordict<-c(
+"very_significant"="chartreuse4",
+"significant"="palegreen",
+"non-significant"="cornflowerblue")
+
+enrichresults_filtered$strain=gsub("(.*)_.*_.*_VS.*","\\1",enrichresults_filtered$condition)
+enrichresults_filtered$time=gsub(".*_(.*)_.*_VS.*","\\1",enrichresults_filtered$condition)
+enrichresults_filtered$temp=gsub(".*_.*_(.*)_VS.*","\\1",enrichresults_filtered$condition)
+enrichresults_filtered$strain=factor(enrichresults_filtered$strain,levels=c("Wildtype","HSF1.KD","MSN24.KO","Double.KDKO"))
+
+ggplot(enrichresults_filtered , aes(x = paste(time,temp), y = reorder(pw_name, pw_freq), size = pw_size, color = significant)) +
+  geom_point() +
+  scale_color_manual(values=colordict[unique(enrichresults_filtered$significant)])+
+  scale_size_continuous(range = c(2, 5)) +  # Size of dots based on count
+  labs(
+    x = "Comparison", 
+    y = "Enriched Term",
+    color = "Significance",
+    size = "Geneset size"
+  ) +
+  theme_minimal() +  # Minimal theme
+  facet_wrap(strain~.,ncol=4,scale="free_x")+
+  theme(
+    axis.text = element_text(size = 8),  # Adjust y-axis text size
+    axis.title = element_text(size = 8),
+    legend.position = "bottom"# Center plot title
+  ) +
+  ggtitle("KEGG network enrichment analysis")+  # Add title
+theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))+guides(size=guide_legend(ncol=3,nrow=2,byrow=TRUE))+guides(colour=guide_legend(ncol=1,nrow=3,byrow=TRUE))
+
+ggsave(file.path(OUT_DIR, "temp2.pdf"), width = 10, height = 15)
+
+
+```
+
+
+
+
+```{r}
+
+
+
+
+
+ggplot(pathway_memberships_df,aes(x=name,y=p_value))+geom_violin( scale = "width")+
+  geom_line(data=pathway_memberships_df%>%filter(pw_name=="R-HSA-427601"),aes(x=name,y=pw_freq,group=1))+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))
+
+
+```

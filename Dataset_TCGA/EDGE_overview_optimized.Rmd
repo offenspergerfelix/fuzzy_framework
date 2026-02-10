@@ -1,0 +1,517 @@
+---
+title: "Untitled"
+author: "Felix Offensperger"
+date: "2024-06-21"
+output: html_document
+---
+
+```{r}
+
+library(tidyverse)
+library(ggridges)
+
+mirna= readr::read_tsv("data/miRNA.tsv")
+rna=readr::read_tsv("data/RNA.tsv")
+
+mapping= readr::read_tsv("data/mapping.tsv")
+
+mapping_mirna= readr::read_tsv("data/miRNA_metadata.tsv")
+mapping_rna= readr::read_tsv("data/RNA_metadata.tsv")
+
+
+
+
+```
+
+```{r}
+unique(rna$id)
+```
+
+
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(ggplot2)
+
+feature_id <- "IFI35"   # <-- change to your feature (must match rna$id)
+
+# 1) Long format for one feature
+df_feat <- rna %>%
+  filter(id == feature_id) %>%
+  pivot_longer(-id, names_to = "case", values_to = "signal") %>%
+  mutate(
+    log2_signal = log2(signal + 1),
+    sample_type_code = str_extract(case, "-(\\d\\d)[A-Z]") %>% str_remove_all("[-A-Z]"),
+    tissue = case_when(
+      sample_type_code == "01" ~ "Tumor",
+      sample_type_code == "11" ~ "Normal",
+      TRUE ~ "Other"
+    )
+  ) %>%
+  filter(tissue %in% c("Tumor", "Normal")) %>%
+  left_join(mapping_rna %>% select(Tumor, cases), by = c("case" = "cases"))
+
+keep_cancers <- c("BRCA", "COAD", "READ", "LUAD", "LUSC", "KIRC", "KIRP", "HNSC")
+
+df_feat   <- df_feat   %>% filter(Tumor %in% keep_cancers)
+# 2) Mean of normal tissue per cancer type (red marker)
+normal_means <- df_feat %>%
+  filter(tissue == "Normal") %>%
+  group_by(Tumor) %>%
+  summarise(mean_normal = mean(log2_signal, na.rm = TRUE), .groups = "drop")
+
+# 3) Violin plot: Tumor vs Normal per cancer type + red normal mean
+
+
+
+
+
+ggplot(df_feat, aes(x = tissue, y = log2_signal, fill = tissue)) +
+  geom_violin(trim = TRUE, scale = "width") +
+  geom_hline(
+    data = normal_means,
+    aes(yintercept = mean_normal),
+    color = "red",
+    linewidth = 0.8
+  ) +
+  facet_wrap(~ Tumor, scales = "free_x",ncol=12) +
+  labs(
+    title = paste0("Dataset_Dataset_TCGA log2 distribution for ", feature_id),
+    x = NULL,
+    y = "log2(signal + 1)"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    panel.grid.minor = element_blank(),
+    strip.text = element_text(face = "bold"),
+      axis.title.x = element_blank()
+
+  )
+
+
+```
+```{r}
+head(mapping_rna)
+```
+
+
+```{r}
+
+
+library(umap)
+
+
+rna.filtered= rna%>% tibble::column_to_rownames("id")%>%
+  dplyr::filter(rowSums(.) >= 10)
+
+
+
+iris.umap <- umap(rna.filtered)
+
+
+
+
+```
+
+
+
+```{r}
+rna_long=rna %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+rna_long$count=log2(rna_long$count+1)
+
+for (i in 1:10){
+  pdata=rna_long%>% filter(id %in% rna$id[(10*i):(10+10*i)])
+  print(ggplot(pdata, aes( y= id,x = count)) +
+  geom_density_ridges(scale=15) )
+}
+
+
+```
+
+
+
+```{r}
+mirna_long=mirna %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+mirna_long$count=log2(mirna_long$count+1)
+
+
+sorted_ids=mirna$id[order(-rowSums(mirna[,-1]))]
+
+
+
+for (i in 1:5){
+  pdata=mirna_long%>% filter(id %in% sorted_ids[(50*i):(50+50*i)])
+  pdata=pdata%>%filter(count<4000)
+print(ggplot(pdata, aes( y= id,x = count)) +
+  geom_density_ridges(scale=15) )
+}
+
+
+```
+```{r}
+
+
+#rna_name="STC2"#sorted_ids[i]
+#rna_data=rna_mapped%>% filter(id %in% rna_name)
+#mmean=mean(rna_data$count[rna_data$count>1])
+#msd=sd(rna_data$count[rna_data$count>1])
+#rna_data$count=(rna_data$count-mmean)/msd
+#qpg=rna_data%>% group_by(Tumor) %>%
+#  summarize(q1=quantile(count,prob=0.15),q2=quantile(count,prob=0.5),q3=quantile(count,prob=0.85))
+#quantiles=apply(qpg[,-1],2,median)
+#print(
+#  ggplot(rna_data, aes( y= Tumor,x = count,fill=sample_type)) +
+#  geom_density_ridges(scale=5,alpha=0.7)+
+#    geom_vline(xintercept =quantiles,color="red",linetype="dashed")+
+#    ggtitle(paste0("Distribution per tumor miRNA:",mirna_name))
+  
+#  )
+
+```
+
+
+```{r}
+
+mirna_mapped=merge(mirna_long,mapping_mirna[,c("cases","Tumor","sample_type")],by.x="sample",by.y="cases")
+```
+
+
+```{r}
+
+
+mirna_mapped=mirna_mapped%>%filter(!Tumor%in%c("OV","SKCM","LGG","LIHC"))
+
+
+
+
+#"hsa-mir-206"
+for (i in 1:20){
+  mirna_name=sorted_ids[i]
+mirna_data=mirna_mapped%>% filter(id %in% mirna_name)
+mmean=mean(mirna_data$count[mirna_data$count>1])
+msd=sd(mirna_data$count[mirna_data$count>1])
+mirna_data$count=(mirna_data$count-mmean)/msd
+qpg=mirna_data%>% group_by(Tumor) %>%
+  summarize(q1=quantile(count,prob=0.15),q2=quantile(count,prob=0.5),q3=quantile(count,prob=0.85))
+quantiles=apply(qpg[,-1],2,median)
+print(
+  ggplot(mirna_data, aes( y= Tumor,x = count,fill=sample_type)) +
+  geom_density_ridges(scale=5,alpha=0.7)+
+    geom_vline(xintercept =quantiles,color="red",linetype="dashed")+
+    ggtitle(paste0("Distribution per tumor miRNA:",mirna_name))
+  
+  )
+}
+
+```
+
+
+
+
+```{r, fig.width = 8, fig.height = 6}
+
+
+
+
+
+
+#process_combination <- function(idx,combinations, mirna_data) {
+#  i <- combinations$i[idx]
+#  j <- combinations$j[idx]
+#  params <- list(
+#    c(-2 * j + i, -1 * j + i, 0 + i),
+#    c(-1 * j + i, 0 + i, 1 * j + i),
+#    c(0 + i, 1 * j + i, 2 * j + i)
+#  )
+  
+#  fc <- generate_fuzzy_concepts(params, interval = seq(min(mirna_data$count), max(mirna_data$count), by = 0.01))
+#  fv <- fuzzify_data(mirna_data, fc, col_value = "count", col_sample = "sample", col_condition = "Tumor")
+#  stats <- calculate_gini(fv)
+  
+#  min_prop <- calculate_prop_fuzzysets(fv)
+#  stats <- bind_rows(stats, tibble(set = "min prop", type = "composition", metric = min_prop))
+  
+#  stats <- stats %>%
+#    mutate(Concept = paste(round(i, 2), "and", round(j, 2)), i = i, j = j)
+  
+#  return(stats)
+#}
+
+ 
+#mclapply
+#nrow(combinations)
+
+
+#stats_list <- mclapply(seq_len(nrow(combinations)), function(idx) {
+#  process_combination(idx, combinations, mirna_data)
+#}, mc.cores = detectCores() - 1)
+
+#names(stats_list) <- apply(combinations, 1, function(row) paste(round(row[1], 2), "and", round(row[2], 2)))
+
+
+naive_search=function(data,col_condition="Tumor",optimize_for="gini",all_plots=FALSE){
+    combinations <- expand.grid(i = seq(-2, 2, by = 0.25), j = seq(0.1, 2, by = 0.25))
+
+      param_list=lapply(1:nrow(combinations),function(idx){
+        i <- combinations$i[idx]
+        j <- combinations$j[idx]
+      params <- list(
+        c(-2 * j + i, -1 * j + i, 0 + i),
+        c(-1 * j + i, 0 + i, 1 * j + i),
+        c(0 + i, 1 * j + i, 2 * j + i)
+      )
+    })
+    
+    fc_list=lapply(param_list,function(params){
+      generate_fuzzy_concepts(params,type="tri", interval = seq(min(data$count), max(data$count), by = 0.01))
+    })
+    fv_list= lapply(fc_list,function(fc){
+       fuzzify_data(data,params=params,type="tri", col_value = "count", col_sample = "sample", col_condition = "Tumor")
+    })
+     stats_list=lapply(fv_list,function(fv){
+        calculate_gini(fv)
+    })
+     
+    stats_list=lapply(1:length(stats_list),function(x){
+      temp=stats_list[[x]]
+      temp$i=combinations[x,"i"]
+      temp$j=combinations[x,"j"]
+      temp$weight=NULL
+      temp
+    })
+     
+    min_prop_list=lapply(fv_list,function(fv){
+        calculate_prop_fuzzysets(fv)
+    })
+      
+
+       
+    stats= do.call(rbind,stats_list)
+    stats=rbind(stats,data.frame(set="min prop",type="composition",metric =do.call(rbind,min_prop_list) ,i=combinations$i,j=combinations$j) )
+    if(all_plots){
+
+    print(ggplot(stats,aes(x=i,y=metric,color=set,group=set))+ facet_grid(type~j, scales="free_y") +geom_line()+
+    theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1)))
+    }
+    stats_wide=stats%>%filter(set%in%c("total","min prop"))
+    
+    stats_wide=reshape2::dcast(stats_wide,i+j~ type,value.var="metric",fun.aggregate = sum)
+    
+          if(all_plots){
+    print(plotly::ggplotly(ggplot(stats_wide,aes(x=composition,y=gini,label=paste(i,j,sep="&")))+geom_point()))
+          }
+    best_combination=which.min(stats_wide[[optimize_for]])
+    best_combination= which(combinations$i==stats_wide[best_combination,"i"] & combinations$j==stats_wide[best_combination,"j"])
+    
+    fc=fc_list[[best_combination]]
+    fv=fv_list[[best_combination]]
+    centers=unlist(lapply(param_list[[best_combination]],function(x)x[2]))
+    gg1=ggplot(data, aes( y= Tumor,x = count,fill=Tumor)) +
+      geom_density_ridges(scale=5)+
+        geom_vline(xintercept =centers,color="red",linetype="dashed")+
+        ggtitle(paste0("Distribution per tumor miRNA:",mirna_name))+
+      xlim(min(data$count),max(data$count))+
+      theme(legend.position = "none")
+    
+    gg2=ggplot(fc,aes(x=x,y=y,color=set))+geom_line()+
+          xlab("interval")+ylab("membership")+
+      xlim(min(data$count),max(data$count))
+
+    fv_mean=fv%>%group_by(set,features)%>%summarize(membership=mean(y))
+    
+    gg3=ggplot(fv_mean,aes(x=set,y=condition,fill=membership))+geom_tile()+ 
+      scale_fill_gradientn(colours = c("white","grey","yellow","green","orange", "red"),limits=c(0,1))
+    
+    
+      gg <- cowplot::plot_grid(gg1, gg2,gg3, ncol = 1, align = "v", axis = "t", rel_heights = c(.4, .2,.4))
+    
+      print(gg)
+  
+ 
+  
+return(list(list( combinations[best_combination,"i"], combinations[best_combination,"j"]),min(stats_wide[[optimize_for]]),fc,fv))
+}
+
+
+
+
+
+
+
+
+
+informed_search=function(data,all_plots=FALSE,col_value = "count", col_sample = "sample", col_condition = "Tumor",optimize_for="gini",name=""){
+  temp=data[,c(col_condition,col_value)]
+  names(temp)=c("cond","value")
+  decision <- rpart::rpart(cond ~ value,temp,maxdepth = 2,method = "class" )
+  
+  
+  splits=decision$splits
+    if(is.null(splits)){
+      warning("ERROR no splits")
+      return()
+    }
+
+  if(nrow(splits)>2)splits=splits[order(splits[,3],decreasing = TRUE)[1:2],]
+  cut_sides=(splits[,4])
+  if(length(cut_sides)==1)cut_sides=c(-cut_sides,cut_sides)
+  cut_sides=sort(cut_sides)
+  if(is.null(cut_sides) | length(cut_sides)!=2){
+    warning("ERROR no cutsides")
+    return()
+  }
+  i_interval=seq(0.1,1,0.25)
+  param_list=lapply(i_interval,function(i){
+        n=length(cut_sides)
+        params=list()
+        for(c in 1:n){
+          c1=cut_sides[c]
+          c2=cut_sides[c+1]
+          if(c==1){
+            params[[length(params)+1]]=c( c1-3*i,c1-2*i,c1-i, c1+i)
+            params[[length(params)+1]]=c(c1-i, c1+i , c2-i, c2+i)
+  
+          }else if(c==n){
+            params[[length(params)+1]]=c(c1-i, c1+i, c1+2*i, c1+3*i)
+          }else{
+            params[[length(params)+1]]=c(c1-i, c1+i , c2-i, c2+i)
+          }
+        }
+        params
+  
+      })
+      
+      fc_list=lapply(param_list,function(params){
+        generate_fuzzy_concepts(params, interval = seq(min(data$count), max(data$count), by = 0.01),type="trap",open_sides=TRUE,names = c("LOW","MEDIUM","HIGH"))
+      })
+   
+  
+       fv_list= lapply(param_list,function(params){
+         fuzzify_data(data, params=params, type="trap", names=c("LOW","MEDIUM","HIGH"), open_sides=TRUE, col_value=col_value , col_sample=col_sample, col_condition=col_condition)
+      })
+       stats_list=lapply(fv_list,function(fv){
+          calculate_gini(fv)
+      })
+       
+      stats_list=lapply(1:length(stats_list),function(x){
+        temp=stats_list[[x]]
+        temp$i=i_interval[x]
+        temp$weight=NULL
+        temp
+      })
+       
+      min_prop_list=lapply(fv_list,function(fv){
+          calculate_prop_fuzzysets(fv)
+      })
+        
+  
+         
+      stats= do.call(rbind,stats_list)
+      stats=rbind(stats,data.frame(set="min prop",type="composition",metric =do.call(rbind,min_prop_list) ,i=i_interval) )
+      
+      if(all_plots){
+      print(ggplot(stats,aes(x=i,y=metric,color=set,group=set))+ facet_grid(type~., scales="free_y") +geom_line()+
+      theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1)))
+      }
+      stats_wide=stats%>%filter(set%in%c("total","min prop"))
+      
+      
+      stats_wide=reshape2::dcast(stats_wide,i~ type,value.var="metric",fun.aggregate = sum)
+          
+      if(all_plots){
+
+      ((ggplot(stats_wide,aes(x=composition,y=gini,label=i))+geom_point()+ggrepel::geom_label_repel()))
+      }
+      best_combination=which.min(stats_wide[[optimize_for]])
+      best_combination= which(i_interval==stats_wide[best_combination,"i"] )
+      
+      fc=fc_list[[best_combination]]
+      fv=fv_list[[best_combination]]
+      
+      gg1=ggplot(data, aes( y= Tumor,x = count,fill=Tumor)) +
+        geom_density_ridges(scale=5)+
+          geom_vline(xintercept =cut_sides,color="red",linetype="dashed")+
+          ggtitle(paste0("Distribution per tumor:",name))+
+        xlim(min(data$count),max(data$count))+
+        theme(legend.position = "none")+
+        geom_boxplot(aes(fill=NULL,y=NULL))
+      gg2=ggplot(fc,aes(x=x,y=y,color=set))+geom_line()+
+            xlab("interval")+ylab("membership")+
+        xlim(min(data$count),max(data$count))
+      
+      
+      
+      fv_mean=fv%>%group_by(set,condition)%>%summarize(membership=mean(membership))
+      
+      fv_mean$set=factor(fv_mean$set,levels= c("LOW","MEDIUM","HIGH"))
+      gg3=ggplot(fv_mean,aes(x=set,y=condition,fill=membership))+geom_tile()+ 
+        scale_fill_gradientn(colours = c("white","grey","yellow","green","orange", "red"),limits=c(0,1))
+      
+      
+      gg <- cowplot::plot_grid(gg1, gg2,gg3, ncol = 1, align = "v", axis = "t", rel_heights = c(.4, .2,.4))
+      
+       print(gg)
+    
+      return(list(list( i_interval[best_combination]),min(stats_wide[[optimize_for]]),fc,fv))
+}  
+
+
+
+for(mirna_name in sorted_ids[1:100,drop=FALSE]){
+  
+mirna_data=mirna_mapped%>% filter(id ==mirna_name)
+if(sum(mirna_data$count>0)>100){
+mmean=mean(mirna_data$count[mirna_data$count>1])
+msd=sd(mirna_data$count[mirna_data$count>1])
+mirna_data$count=(mirna_data$count-mmean)/msd
+
+informed_search(mirna_data,all_plots=FALSE,name=mirna_name)
+
+
+#naive_search(mirna_data,all_plots=FALSE)
+
+}
+}
+
+```
+
+```{r, fig.width = 8, fig.height = 6}
+
+cases=mapping_rna$cases[mapping_rna$Tumor=="THCA"]
+selected=rna[,cases]
+
+overall_sd=apply(rna[,names(rna)!="id"],MARGIN=1,sd)
+overall_median=apply(rna[,names(rna)!="id"],MARGIN=1,median)
+cancer_median=apply(selected,MARGIN=1,median)
+
+plot(log2(overall_median+1),log2(cancer_median+1))
+
+
+rna$id[log2(overall_median+1)>5 & log2(cancer_median+1) < 4]
+
+```
+
+
+
+
+
+```{r, fig.width = 8, fig.height = 6}
+
+
+gene="BAK1"
+
+rna_long_f=rna_long%>%filter(id==gene)
+rna_mapped=merge(rna_long_f,mapping_rna[,c("cases","Tumor","sample_type")],by.x="sample",by.y="cases")
+
+mmean=mean(rna_mapped$count[rna_mapped$count>1])
+msd=sd(rna_mapped$count[rna_mapped$count>1])
+rna_mapped$count=(rna_mapped$count-mmean)/msd
+
+informed_search(rna_mapped,all_plots=FALSE,name=gene)
+
+
+
+
+```

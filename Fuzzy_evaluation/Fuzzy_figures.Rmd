@@ -1,0 +1,261 @@
+---
+title: "Untitled"
+author: "Felix Offensperger"
+date: "2024-06-11"
+output: html_document
+---
+```{r}
+source("../Fuzzifier_tidyverse/fuzzifier.R")
+library(tidyverse)
+```
+
+
+```{r}
+
+params=list(c(-2,-1,0),c(-1,0,1),c(0,1,2))
+names_fc=c("down","neutral","up")
+interval=seq(-3,3,by=0.01)
+
+
+example_fc=generate_fuzzy_concepts(params,interval,names_fc)
+
+if(TRUE){
+  ggplot(example_fc,aes(x=x,y=y,color=set))+geom_line()+
+    xlab("interval")+ylab("membership")
+  ggsave(
+    "./plots/fuzzy_concept_example.pdf",
+    width = 10,
+    height = 5
+    
+  )
+  
+  dots_values=c(0.2,.4,.5,1,1.1)
+  add_dots=data.frame(x=dots_values,y=rep(.1,length(dots_values)))
+  
+  ggplot(example_fc,aes(x=x,y=y,color=set))+geom_line(alpha=1)+
+    xlab("interval")+ylab("membership")+
+    geom_point(data=add_dots,aes(x=x,y=y,color="sample_signals"),shape = 18,fill="grey",size=8,alpha=0.5)+
+    geom_vline(xintercept=1,alpha=0.5,linetype="dashed",color="red")
+  ggsave(
+    "./plots/fuzzy_concept_with_points.pdf",
+    width = 10,
+    height = 5
+  )
+  
+  n_samples=1000000
+  dist=data.frame(id=paste0("feature",1:n_samples),x=as.character(round(rnorm(n_samples),1)))
+  rownames(dist)=dist$id
+  dist$x=as.double(dist$x)
+
+  table_dist=dist%>%group_by(x)%>%summarise(y=n())%>%ungroup()%>%arrange(x)
+  table_dist$x=as.double(table_dist$x)
+  table_dist$y=table_dist$y/max(table_dist$y)
+  
+  
+  #add_dist=data.frame(x=interval,y=dnorm(interval,mean=0,sd=1)*2.5)
+  
+  example_fc$set=factor(example_fc$set,levels=names_fc)
+  
+  ggplot(example_fc,aes(x=x,y=y,color=set))+geom_line(alpha=1)+
+    xlab("interval")+ylab("membership")+
+    geom_line(data=table_dist,aes(x=x,y=y,color="sample_signals"),)+
+    xlim(-3,3)+
+    theme_minimal(
+    base_size = 20,
+  ) +
+     labs(
+    x = "Signal interval",
+    y = "Membership",
+    title = "Fuzzy concept with example distribution"
+  )
+  
+    ggsave(
+    "./plots/fuzzy_concept_with_dist.pdf",
+    width = 10,
+    height = 5
+  )
+    
+}
+
+
+
+#fuzz=fuzzify_data(dist,example_fc,"random normal distribution")
+
+
+fuzz=fuzzify_data(dist,params=params,type="tri",names=names_fc,col_value=2,col_features=1,col_sample=NULL,col_condition=NULL)
+```
+
+
+
+```{r}
+
+ggplot(fuzz, aes(x = membership, fill = set)) +
+  geom_histogram(binwidth = 0.1, color = "black", alpha = 0.8) +
+  facet_wrap(~ set, nrow = 1) +  # Horizontal layout for better fit
+  theme_minimal(
+    base_size = 20,
+  ) +
+  theme(legend.position="none")+
+  labs(
+    x = "Membership Value",
+    y = "Count",
+    title = "Distribution of Memberships per Fuzzy Sets"
+  )
+
+ggsave(
+  filename = "./plots/fuzzy_memberships_from_dist.pdf",
+  width = 10,         # Adjust size for paper format (A4 horizontal)
+  height = 5,
+)
+    
+ggplot(fuzz,aes(x=set,fill=set,weight=membership))+geom_histogram(stat="count")+
+  ylim(0,400000)+
+  theme_minimal(
+    base_size = 30,
+  ) +
+  theme(legend.position="none")+
+  ggtitle("Cardinality of the Fuzzy Sets")
+
+    ggsave(
+    "./plots/fuzzy_cardinality_from_dist.pdf",
+    width = 10,
+    height = 8
+  )
+
+
+fuzz_main <- fuzz %>%
+  group_by(features) %>%
+  slice_max(membership, n = 1, with_ties = FALSE) %>%
+  ungroup()
+
+ggplot(fuzz_main,aes(x=set,fill=set))+geom_histogram(stat="count")+
+  ylim(0,400000)+
+  theme_minimal(
+    base_size = 30,
+  ) +
+  theme(legend.position="none")+
+    ggtitle("Main Membership of the Fuzzy Sets")
+
+    ggsave(
+    "./plots/fuzzy_cardinality_main_dist.pdf",
+    width = 10,
+    height = 8
+  )
+
+```
+
+```{r}
+fc_list=list()
+
+fc_list[[1]]=generate_fuzzy_concepts(list(c(-1,0,1)),interval,c("triangular"),type="tri",open_sides=FALSE)
+fc_list[[2]]=generate_fuzzy_concepts(list(c(-1,-0.5,0.5,1)),interval,c("trapezoidal"),type="trap",open_sides=FALSE)
+fc_list[[3]]=generate_fuzzy_concepts(list(c(0,.5)),interval,c("gaussian"),type="gauss",open_sides=FALSE)
+fc_list[[4]]=generate_fuzzy_concepts(list(c(-0.5,0.5)),interval,c("crisp"),type="crisp",open_sides=FALSE)
+
+intercepts=data.frame(set=character(),param=numeric(),type=character())
+intercepts[1,]=list("triangular",-1,"a")
+intercepts[2,]=list("triangular",0,"b")
+intercepts[3,]=list("triangular",1,"c")
+
+intercepts[4,]=list("trapezoidal",-1,"a")
+intercepts[5,]=list("trapezoidal",-0.5,"b")
+intercepts[6,]=list("trapezoidal",0.5,"c")
+intercepts[7,]=list("trapezoidal",1,"d")
+
+
+intercepts[8,]=list("gaussian",0,"mean")
+#intercepts[9,]=list("gaussian",-0.5,"mean-sd")
+#intercepts[10,]=list("gaussian",0.5,"mean+sd")
+
+
+intercepts[11,]=list("crisp",-0.5,"a")
+intercepts[12,]=list("crisp",0.5,"b")
+
+intercepts=na.omit(intercepts)
+extra_line <- data.frame(
+  x = -0.5,
+  xend = 0.5,
+  y = 0.5,
+  yend = 0.5,
+  set = "gaussian"
+)
+fc_df=na.omit(as.data.frame(do.call(rbind,fc_list)))
+ggplot(fc_df,aes(x=x,y=y,color=set))+geom_line()+
+    xlab("interval")+ylab("membership")+facet_wrap(set~.)+
+  geom_vline(data=intercepts,aes(xintercept=param), color="red",lwd=0.5,alpha=0.5,linetype="dashed")+
+  geom_segment(data = extra_line, 
+               aes(x = x, xend = xend, y = y, yend = yend), 
+               color = "red", linetype = "dashed", inherit.aes = FALSE)+
+  theme_minimal(
+    base_size = 20,
+  ) +theme(legend.position="none")+
+  ggtitle("Parameters for the diffferent membership functions")
+#+
+#  geom_segment(aes(x = 0, y = 0.5, xend = -0.5, yend = 0.5,set="gaussian"))
+
+
+
+  
+   ggsave(
+    "./plots/functions_fuzzy_sets.pdf",
+    width = 10,
+    height = 6
+  )
+  
+
+```
+
+
+
+
+
+```{r }
+
+df <- data.frame(fuzzy_concept=c("LOW", "MEDIUM", "HIGH"),
+                 membership=c(0.8, 0.2, 0))
+df$fuzzy_concept=factor(df$fuzzy_concept,levels=c("LOW", "MEDIUM", "HIGH"))
+ggplot(data=df, aes(x=fuzzy_concept, y=membership,fill=fuzzy_concept)) +
+  geom_bar(stat="identity")+ylim(0,1)+ theme(legend.position="none")
+
+df$membership=c(0,0.5,0.5)
+ggplot(data=df, aes(x=fuzzy_concept, y=membership,fill=fuzzy_concept)) +
+  geom_bar(stat="identity")+ylim(0,1)+ theme(legend.position="none")
+
+df$membership=c(0,0,1)
+
+ggplot(data=df, aes(x=fuzzy_concept, y=membership,fill=fuzzy_concept)) +
+  geom_bar(stat="identity")+ylim(0,1)+ theme(legend.position="none")
+```
+```{r }
+
+mapping=read_tsv("data/sample_mapping.tsv")
+mapping=mapping %>% unite("condition", c("knockout","temperature","time"),sep = "_", remove = FALSE)
+conditions=unique(mapping$condition)
+samples=lapply(conditions,function(x)mapping$sample[mapping$condition==x])
+map=cbind(conditions,do.call(rbind, samples))
+write.table(map,"data/condition.map",sep="\t",row.names = FALSE,col.names=FALSE,quote=FALSE)
+
+
+comp = paste0(mapping$temperature, "_", mapping$time)
+condition = unique(mapping$condition)
+knockouts = unique(mapping$knockout)
+comparisons = knockouts#[knockouts != "Wildtype"] 
+comp = comp[comp != "25_0"]
+
+runs=list()
+
+for (knock in comparisons){
+  ref_string = paste0(knock, "_", "25", "_", "0")
+  mapping_knock = mapping %>% filter(knockout == knock)
+  
+  for (con in unique(comp)){
+    comp_string=paste0(knock, "_", con )
+    runs[[length(runs)+1]]=c(ref_string, comp_string)
+  }
+}
+runs=do.call(rbind,runs)
+
+write.table(runs,"data/condition.pairs",sep="\t",row.names = FALSE,col.names=FALSE,quote=FALSE)
+
+```
+

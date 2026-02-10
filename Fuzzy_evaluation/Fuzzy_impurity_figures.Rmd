@@ -1,0 +1,563 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+
+```{r}
+
+source("../Fuzzifier_tidyverse/fuzzifier.R")
+
+
+
+
+```
+
+
+```{r}
+library(tidyverse)
+library(gplots)
+
+library(rpart)
+library(rpart.plot)
+library(mlbench)
+
+dir.create("plots", showWarnings = FALSE, recursive = TRUE)
+
+data=read.csv2("data/complex_yeast_heatshock.tsv",sep="\t",check.names=FALSE)
+mapping=read.csv2("data/sample_mapping.tsv",sep="\t",check.names=FALSE)
+rownames(data)=data[,1]
+data[,1]=NULL
+
+data=as.matrix(data)
+head(data)
+
+cols = unlist(mapping  %>% dplyr::select(sample))#%>% filter(temperature == 25)
+
+
+datal=log2(data[, cols]+1)
+
+data_sd <- as.data.frame(datal)
+data_sd$SD <- matrixStats::rowSds(datal, na.rm=TRUE)
+data_sd[order(-data_sd$SD),]
+```
+```{r}
+
+#gene_data=reshape2::melt(data_log["YKL062W",])
+#data["YMR037C",]
+#gene_data=reshape2::melt(datal["YMR186W",])
+
+gene_data=reshape2::melt(datal["YPL240C",])
+
+yeast_data=merge(gene_data,mapping,by.x=0,by.y="sample")
+yeast_data$feature="gene"
+yeast_data$condition=paste(yeast_data$temperature,yeast_data$time,yeast_data$knockout)
+
+
+range=seq(min(yeast_data$value),max(yeast_data$value))
+
+ggplot(yeast_data, aes(x=condition, y=value, colour=condition)) +
+  geom_violin(fill="orange", width = 0.8) +
+  geom_boxplot(width = 0.2, outlier.size = 0.5) +
+  labs(
+    x = "Condition",
+    y = "Signal",
+    title="Distribution of signal intensities"
+  ) +
+  guides(
+    fill   = guide_legend(ncol = 2),
+    colour = guide_legend(ncol = 2)
+  )
+#decision <- rpart(condition ~ .,yeast_data[,c("value","condition")])
+#rpart.plot(x = decision,box.palette="blue")
+ggsave(
+  filename = "./plots/fuzzy_concept_gridsearch_introduction.pdf",
+  width = 8,
+  height = 4,
+  units = "in",
+  device = cairo_pdf
+)
+
+```
+
+
+
+
+```{r}
+library(ggplot2)
+library(purrr)
+library(tibble)
+
+# ---- config ----
+fs <- 5; i <- 10; j <- 0.5; w <- 1
+df <- make_fuzzy_df(fs, i, j, w)
+
+# highlight the center set (so it aligns with i when fs is odd)
+highlight_set <- ceiling(fs/2)
+
+df_hi <- df %>% dplyr::filter(set == highlight_set)
+
+# compute a/b/c/d for the highlighted trapezoid (same for all x rows)
+step <- (j / 2 + w)
+k <- highlight_set - 1
+center <- i + (k - (fs - 1) / 2) * step
+a <- center - w / 2 - j / 2
+b <- center - w / 2
+c <- center + w / 2
+d <- center + w / 2 + j / 2
+
+# points at the trapezoid corners
+param_pts <- tibble(
+  x = c(a, b, c, d),
+  y = c(0, 1, 1, 0),
+  short = c("a", "b", "c", "d"),
+  long  = c("a: left foot", "b: left top", "c: right top", "d: right foot")
+)
+
+# bracket-style segments for widths, spaced out vertically
+segments <- tibble(
+  x    = c(b, a, c),
+  xend = c(c, b, d),
+  y    = c(1.08, 0.62, 0.42),
+  yend = c(1.08, 0.62, 0.42),
+  lab  = c("w (top width)", "j/2 (left slope)", "j/2 (right slope)")
+) 
+
+segments=segments%>%
+  mutate(xmid = (x + xend)/2)
+
+
+
+
+p <- ggplot(df, aes(x = x, y = mu, group = set)) +
+  # background curves
+  geom_line(alpha = 0.25, linewidth = 0.7, colour = "grey35") +
+
+  # highlighted curve
+  geom_line(data = df_hi, linewidth = 1.4, colour = "black") +
+
+  # highlight i (center reference)
+  geom_vline(xintercept = i, linewidth = 1.1, colour = "firebrick") +
+  geom_label(
+  aes(x = i, y = -0.07),
+  label = "i (center)",
+  colour = "firebrick",
+  fill = "white",
+  label.size = 0,   # no border
+  size = 4,
+  vjust = 0,
+  inherit.aes = FALSE
+)+
+
+  # reference lines at a/b/c/d
+  geom_vline(
+    xintercept = c(a, b, c, d),
+    linetype = "dashed",
+    alpha = 0.5,
+    linewidth = 0.6
+  ) +
+
+  # corner points
+  geom_point(
+    data = param_pts,
+    aes(x = x, y = y),
+    inherit.aes = FALSE,
+    size = 2.7
+  ) +
+
+  # brackets for w and j/2
+  geom_segment(
+    data = segments,
+    aes(x = x, xend = xend, y = y, yend = yend),
+    inherit.aes = FALSE,
+    linewidth = 0.9
+  ) +
+  geom_label(
+    data = segments,
+    aes(x = xmid, y = y + 0.1, label = lab),
+    inherit.aes = FALSE,
+    size = 4,
+    fill = "white",
+    label.size = 0   # <-- no border
+  ) +
+
+  # compact legend for parameter meanings
+  annotate(
+    "label",
+    x = 19.7, y = 1.12,
+    hjust = 1, vjust = 1,
+    label = paste(param_pts$long, collapse = "\n"),
+    size = 4,
+    fill = "white",
+    label.size = 0   # <-- no border
+  ) +
+
+  coord_cartesian(xlim = c(7, 13), ylim = c(-0.05, 1.18), clip = "off") +xlim(7, 13)+
+  labs(
+    title = "Trapezoidal membership functions",
+    subtitle = sprintf(
+      "fs=%d, i=%.2f, j=%.2f, w=%.2f | highlighted set=%d",
+      fs, i, j, w, highlight_set
+    ),
+    x = "Universe of discourse",
+    y = "m(x)"
+  ) +
+  theme_classic(base_size = 14) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.subtitle = element_text(size = 11),
+    axis.title = element_text(face = "bold"),
+    plot.margin = margin(10, 40, 10, 10)
+  )
+
+print(p)
+
+# Save
+ggsave(
+  filename = "./plots/fuzzy_concept_gridsearch_showparameter.pdf",
+  plot = p,
+  width = 8,
+  height = 4,
+  units = "in",
+  dpi = 300
+)
+
+# If you also want PDF:
+# ggsave("./plots/fuzzy_concept_gridsearch_showparameter.pdf", plot = p,
+#        width = 8, height = 4, units = "in", device = cairo_pdf)
+
+```
+
+
+
+
+```{r}
+
+library(english)
+stats_overall=list()
+
+
+for(fs in 2:20){
+  stats_list=list()
+
+  for(i in seq(5,15,by = .1)){
+    for(j in c(0.05,0.1,0.5,1,2)){
+      for(w in c(0.1,0.5,1,2)){
+   #params <- lapply(0:(fs-1), function(k) c((k-1)*j + i, k*j + i, (k+1)*j + i))
+  params <- lapply(0:(fs-1), function(k) {
+  center <- i + (k -fs/2) * (j/2+w)
+  c(
+    center - w/2 - j/2,  # left foot
+    center - w/2,     # left top
+    center + w/2,        # right top
+    center + w/2 + j/2   # right foot
+  )
+})
+
+  #4sets: params=list(c(-2*j+i,-1*j+i,0+i),c(-1*j+i,0+i,1*j+i),c(0+i,1*j+i,2*j+i), c(j+i,2*j+i,3*j+i))
+  #3sets: params=list(c(-2*j+i,-1*j+i,0+i),c(-1*j+i,0+i,1*j+i),c(0+i,1*j+i,2*j+i))
+  #2sets: params=list(c(-1*j+i,0+i,1*j+i),c(0+i,1*j+i,2*j+i))
+  #print(params)
+#params=list(c(-1*j+i,0+i,1*j+i),c(0+i,1*j+i,2*j+i))
+  fc=generate_fuzzy_concepts(params,interval=seq(0,20,by=0.01),type="trap")
+  
+  
+  if(FALSE){
+    print(
+      plot_fc(fc)
+    )
+  }
+
+  fv=fuzzify_data(yeast_data,params=params,type="trap",col_value="value",col_features="feature",col_sample="Row.names",col_condition="condition")
+  stats=calculate_gini(fv)
+  #stats=rbind(stats,calculate_entropy(fv))
+  #stats=rbind(stats,data.frame(set="cutoff",type="sum_above",metric=sum((stats$metric))))
+  uni=calculate_uniformity(fv)
+  
+  stats=rbind(stats,data.frame(set="uniformity",type="composition",metric=uni))
+  minp=calculate_prop_fuzzysets(fv)
+  if(is.na(minp) | minp==0)stats$metric=1
+  stats=rbind(stats,data.frame(set="min_prop",type="composition",metric=minp))
+  
+  dist=mean_fuzzy_dist(transform_to_wide(fv),unique(fc$set))
+  dist=dist%>%pivot_longer(!features)%>%select(name,value)%>%rename(set=name,metric=value)%>%mutate(type="distance")
+
+  stats=rbind(stats,dist)
+  stats$Concept=paste(round(i,2),"and",round(j,2) ,"and",w)
+  stats$i=i
+  stats$j=j
+  stats$w=w
+  stats_list[[paste(round(i,2),"and",round(j,2),"and",w)]]=stats
+  
+      }
+    }
+  }
+
+  if(length(stats_list) == 0){
+    next
+  }
+  stats_df=do.call(rbind,stats_list)
+  ggplot(stats_df,aes(x=i,y=metric,color=set,group=set))+ facet_grid(type~j, scales="free_y") +geom_line()+
+    theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))  #+ scale_color_brewer(palette="Set1")
+
+  stats_df=stats_df%>%mutate(set=factor(set,levels=c("uniformity","min_prop","within_conditions","between_conditions",paste0("FC",0:20),"total")))
+
+  stats_overall[[fs]]=stats_df
+}
+
+for(fs in 2:20){
+stats_df=stats_overall[[fs]]
+ggplot(stats_df %>%filter(w==1), aes(x = i, y = metric, alpha=w,color = set, group = interaction(set, w))) +
+  geom_line(size = 1.2) +
+  geom_point(size = 2) +
+  facet_grid(type ~ j, scales = "free_y") +
+  theme_bw(base_size = 14) +
+  theme(
+    axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1, size = 12),
+    axis.text.y = element_text(size = 12),
+    axis.title = element_text(size = 16, face = "bold"),
+    strip.text = element_text(size = 14, face = "bold"),
+    legend.title = element_text(size = 14),
+    legend.text = element_text(size = 12),
+    panel.grid.major = element_line(color = "grey85"),
+    panel.grid.minor = element_blank()
+  ) +
+  labs(
+    x = "Parameter i",
+    y = "Metric",
+    color = "Line type",
+    title = paste("Fuzzy concept grid search for",as.english(fs),"fuzzy sets\n with variable parameter j")
+  )
+ggsave(paste0("./plots/fuzzy_concept_gridsearch",fs,".pdf"),width=15,height=10)
+
+ggplot(stats_df %>%filter(j==1), aes(x = i, y = metric, alpha=j,color = set, group = interaction(set, j)) )+
+  geom_line(size = 1.2) +
+  geom_point(size = 2) +
+  facet_grid(type ~ w, scales = "free_y") +
+  theme_bw(base_size = 14) +
+  theme(
+    axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1, size = 12),
+    axis.text.y = element_text(size = 12),
+    axis.title = element_text(size = 16, face = "bold"),
+    strip.text = element_text(size = 14, face = "bold"),
+    legend.title = element_text(size = 14),
+    legend.text = element_text(size = 12),
+    panel.grid.major = element_line(color = "grey85"),
+    panel.grid.minor = element_blank()
+  ) +
+  labs(
+    x = "Parameter i",
+    y = "Metric",
+    color = "Line type",
+    title = paste("Fuzzy concept grid search for",as.english(fs),"fuzzy sets\n with variable parameter w")
+  )
+ggsave(paste0("./plots/fuzzy_concept_gridsearch",fs,"_width.pdf"),width=15,height=10)
+
+
+}
+
+
+
+```
+
+
+
+```{r}
+
+stats_plot=do.call(rbind,lapply(2:20,function(x){
+  temp=stats_overall[[x]]
+  temp$fs=x
+  temp
+    } ))
+
+
+
+
+
+ggplot(
+  stats_plot %>% filter(type == "distance" & w==1),
+  aes(x = i, y = fs, alpha = rev(fs),color=set, group = paste(fs,set))
+) +
+  geom_line() +
+  facet_wrap(j~ .,ncol=2 ,scales = "free_y")+
+  ylab("Mean distance normed") +
+  ggtitle('Realtionship of the number of fuzzy sets fs to the seperation power')
+ggsave("./plots/fuzzy_concept_gridsearch_variablesizenormed.pdf",width=15,height=10)
+
+
+
+ggplot(
+  stats_plot %>% filter(type == "distance"& w==1 & j==1),
+  aes(x = i, y = metric/fs, alpha = rev(fs),color=j, group = paste(fs))
+) +
+  geom_line() +
+  facet_wrap(set~ .,ncol=2 ,scales = "free_y")+
+  ylab("Mean distance normed") +
+  ggtitle('Realtionship of the number of fuzzy sets fs to the seperation power')
+
+
+
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+# Prepare data with ratio
+ratio_data <- stats_plot %>%
+  filter(type == "distance", set %in% c("within_conditions", "between_conditions")) %>%
+  pivot_wider(names_from = set, values_from = metric) %>%  # wide format
+    fill(within_conditions, between_conditions, .direction = "downup") %>%  # fill NA
+  mutate(ratio = (between_conditions+1) /(within_conditions+1)  )  # compute ratio
+
+
+ggplot(ratio_data,aes(x=within_conditions,y= between_conditions,color=fs))+geom_point()
+
+
+
+
+
+```
+
+
+
+```{r}
+stats_plot %>%
+  filter(!type %in% c("gini","gini_total")) %>%
+  ggplot(aes(x = factor(fs), y = metric)) +
+  geom_boxplot(fill="blue") +
+  facet_wrap(~ set, scales = "free_y",ncol=2) +
+  labs(
+    title = "Influence of the number of fuzzy sets on the quality",
+    x = "number of fuzzy sets",
+    y = "Metric"
+  ) +
+  theme_minimal()
+ggsave("./plots/fuzzy_concept_gridsearch_fsinfluence.pdf",width=15,height=10)
+
+
+```
+
+
+```{r}
+library(dplyr)
+library(ggplot2)
+
+stats_plot %>%
+  filter(type != "gini") %>%
+  ggplot(aes(x = factor(i), y = metric)) +
+  geom_boxplot() +
+  facet_wrap(~ set, scales = "free_y") +
+  labs(
+    title = "Distribution of metric by i",
+    x = "i",
+    y = "Metric"
+  ) +
+  theme_minimal()
+
+
+
+stats_plot %>%
+  filter(type != "gini") %>%
+  ggplot(aes(x = factor(j), y = metric)) +
+  geom_boxplot(outlier_alpha = 0.25) +
+  facet_wrap(~ set, scales = "free_y") +
+  labs(
+    title = "Distribution of metric by j",
+    x = "j",
+    y = "Metric"
+  ) +
+  theme_minimal()
+
+
+
+
+
+
+
+
+stats_plot %>%
+  filter(type != "gini") %>%
+  ggplot(aes(x = factor(j), y = metric)) +
+  geom_boxplot(outlier_alpha = 0.25) +
+  facet_wrap(~ set, scales = "free_y") +
+  labs(
+    title = "Distribution of metric by j",
+    x = "j",
+    y = "Metric"
+  ) +
+  theme_minimal()
+
+
+
+stats_plot %>%
+  filter(type != "gini") %>%
+  ggplot(aes(x = factor(w), y = metric)) +
+  geom_boxplot(outlier_alpha = 0.25) +
+  facet_wrap(~ set, scales = "free_y") +
+  labs(
+    title = "Distribution of metric by w",
+    x = "w",
+    y = "Metric"
+  ) +
+  theme_minimal()
+
+
+```
+
+```{r}
+
+ggplot(
+  stats_plot %>% filter(set == "total"),
+  aes(x = i, y = metric, color = j, group = paste(fs,set))
+) +
+  geom_line() +
+  scale_color_gradient2(low = "green", 
+                        mid = "orange",
+                        high = "red",
+                        midpoint = 4)+
+  facet_wrap(fs~ .,ncol=5,scales = "free_y")+
+  ylab("Mean distance normed") +
+  ggtitle('Realtionship of the number of fuzzy sets fs to the overall gini index')
+
+
+
+
+ggplot(
+  stats_plot %>% filter(set == "total"),
+  aes(x = metric, y = metric, color = j, group = paste(fs,set))
+) +
+  geom_line() +
+  scale_color_gradient2(low = "green", 
+                        mid = "orange",
+                        high = "red",
+                        midpoint = 4)+
+  facet_wrap(fs~ .,ncol=5,scales = "free_y")+
+  ylab("Mean distance normed") +
+  ggtitle('Relationship of the number of fuzzy sets fs to the overall gini index')
+
+
+```
+
+
+
+```{r}
+
+stats_plot_max=stats_plot%>%group_by()
+
+
+
+ggplot(
+  stats_plot %>% filter(set == "total"),
+  aes(x = i, y = metric, color = j, group = paste(fs,set))
+) +
+  geom_line() +
+  scale_color_gradient2(low = "green", 
+                        mid = "orange",
+                        high = "red",
+                        midpoint = 4)+
+  facet_wrap(fs~ .,ncol=5,scales = "free_y")+
+  ylab("Mean distance normed") +
+  ggtitle('Realtionship of the number of fuzzy sets fs to the overall gini index')
+
+
+```

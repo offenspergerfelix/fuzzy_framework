@@ -1,0 +1,60 @@
+.DS_Store
+
+# Data and large outputs
+*.tsv
+*.csv
+*.txt
+*.rds
+*.RDS
+*.rda
+*.RData
+*.gmt
+*.h5
+*.hdf5
+*.mtx
+*.gz
+*.zip
+*.tar
+*.bam
+*.fastq
+*.fa
+*.fasta
+*.out
+
+# Notebook checkpoints
+.ipynb_checkpoints/
+
+# R artifacts
+.Rhistory
+.RData
+.Rproj.user/
+.Rapp.history
+.Ruserdata
+.Renviron
+
+# Python artifacts
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# renv
+renv/library/
+renv/python/
+
+# Explicit large files (>20 MB) present in this repo
+Dataset_Sparsim/simulation_results.rds
+Dataset_TCGA/data/RNA.tsv
+Dataset_TCGA/data/miRNA.tsv
+FlowSets_examples/GTEx_proteome.ipynb
+FlowSets_examples/Reschke_longflowset_example.ipynb
+FlowSets_examples/multicat_flowsets/Multidifferential_reschke_distances.ipynb
+FlowSets_examples/multicat_flowsets/input/outputdataset.rds
+FlowSets_examples/multicat_flowsets/input_foldchanges/outputdataset.rds
+FlowSets_examples/data/TRNSCRPT_HEART_DA.csv
+FlowSets_examples/.ipynb_checkpoints/Reschke_longflowset_example-checkpoint.ipynb
+Fuzzy_DEmethod/input/outputdataset.rds
+Fuzzy_DEmethod/input_foldchanges/outputdataset.rds
+Fuzzy_evaluation/data/input/outputdataset.rds
+Fuzzy_evaluation/data/input_foldchanges/outputdataset.rds
+Fuzzy_evaluation/data/yeastract2019-flat-file.tsv

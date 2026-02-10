@@ -1,0 +1,1019 @@
+---
+title: "Untitled"
+author: "Felix Offensperger"
+date: "2024-08-19"
+output: html_document
+---
+
+```{r}
+
+
+
+library(tidyverse)
+library(ggridges)
+
+ROOT <- normalizePath("..", mustWork = FALSE)
+rel_path <- function(...) file.path(ROOT, ...)
+
+OUT_DIR <- rel_path("Dataset_Dataset_TCGA")
+TABLE_MIRNA <- file.path(OUT_DIR, "table_mirna.tex")
+TABLE_RNA <- file.path(OUT_DIR, "table_RNA.tex")
+
+FUZZIFIER_PATH <- rel_path("Fuzzifier_tidyverse", "fuzzifier.R")
+PNFL_PATH <- rel_path("Fuzzifier_tidyverse", "pnfl.R")
+RULES_DIR <- rel_path("Fuzzifier_tidyverse", "example_files", "rules5x5")
+
+if (!file.exists(FUZZIFIER_PATH)) stop("Missing fuzzifier: ", FUZZIFIER_PATH)
+if (!file.exists(PNFL_PATH)) stop("Missing pnfl: ", PNFL_PATH)
+
+mirna= readr::read_tsv("data/miRNA.tsv")
+rna=readr::read_tsv("data/RNA.tsv")
+
+read_metadata=function(path){
+temp=readr::read_tsv(path)
+temp=temp%>%dplyr::select(Tumor,cases,sample_type,cases.submitter_id)
+temp=temp%>%filter(sample_type %in% c("Solid Tissue Normal","Primary Tumor"))
+temp
+}
+
+mapping_mirna= read_metadata("data/miRNA_metadata.tsv")
+mapping_rna= read_metadata("data/RNA_metadata.tsv")
+
+mapping_mirna$sample_type=gsub(" ","_",mapping_mirna$sample_type)
+mapping_rna$sample_type=gsub(" ","_",mapping_rna$sample_type)
+```
+#
+
+#```{r}
+
+#mirna_l=mirna %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+
+#mirna_l$Tumor=mapping_mirna$Tumor[match(mirna_l$sample,mapping_mirna$cases)]
+#mirna_l$sample_type=mapping_mirna$sample_type[match(mirna_l$sample,mapping_mirna$cases)]
+
+
+
+#ggplot(mirna_l, aes( y= Tumor,x = log2(count+1))) +xlim(0,1)+
+#      geom_density_ridges(scale=1,alpha=0.5)+facet_grid(.~sample_type)
+#```
+
+```{r}
+
+
+#mirna_counts_long=mirna %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+#mirna_counts_long=merge(mirna_counts_long,mapping_mirna,by.x="sample",by.y="cases")
+#mirna_counts=mirna_counts_long%>%group_by(id,cases.submitter_id)%>%summarise(count=mean(count))
+#mirna=mirna_counts%>%pivot_wider(id_cols=id,names_from = cases.submitter_id,values_from=count)
+
+
+#rna_counts_long=rna %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+#rna_counts_long=merge(rna_counts_long,mapping_rna,by.x="sample",by.y="cases")
+#rna_counts=rna_counts_long%>%group_by(id,cases.submitter_id)%>%summarise(count=mean(count))
+#rna=mirna_counts%>%pivot_wider(id_cols=id,names_from = cases.submitter_id,values_from=count)
+
+
+#mapping_rna%>%rename(cases=samples,cases=cases.submitter_id)
+
+```
+
+
+```{r}
+
+
+
+ggplot(mapping_mirna,aes(x=Tumor,fill=sample_type))+  geom_bar(position="stack")+ theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))
+t=table(mapping_mirna$Tumor,mapping_mirna$sample_type)
+
+print(xtable::xtable(t, type = "latex"), file = TABLE_MIRNA)
+
+
+ggplot(mapping_rna,aes(x=Tumor,fill=sample_type))+  geom_bar(position="stack")+ theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))
+t=table(mapping_rna$Tumor,mapping_rna$sample_type)
+
+
+print(xtable::xtable(t, type = "latex"), file = TABLE_RNA)
+
+mapping_mirna=mapping_mirna%>%dplyr::filter(!Tumor %in% c("BLCA","CESC","COAD","LIHC","LGG","OV","SKCM"))
+mapping_rna=mapping_rna%>%dplyr::filter(!Tumor %in% c("BLCA","CESC","COAD","LIHC","LGG","OV","SKCM"))
+
+rna=rna%>%dplyr::select(c("id",mapping_rna$cases))
+mirna=mirna%>%dplyr::select(c("id",mapping_mirna$cases))
+
+
+mapping=readr::read_tsv("./metadata_benchmark.tsv")
+
+rna=rna%>%dplyr::select(c("id",mapping$RNA))
+mirna=mirna%>%dplyr::select(c("id",mapping$miRNA))
+```
+
+
+
+```{r,eval = FALSE}
+library(umap)
+sd=apply(log2(rna%>%select(!id)+1),1,sd)
+rna_mostsd=rna[order(sd)[1:2000],]
+
+
+rna.umap = umap(t(rna_mostsd%>%select(!id)))
+
+df <- data.frame(rna.umap$layout[,1], rna.umap$layout[,2], names(rna_mostsd%>%select(!id)))
+colnames(df) <- c("dim1","dim2", "Label")
+
+
+
+
+df1=merge(df,mapping_rna,by.x="Label",by.y="cases")
+df1$omics="RNA"
+#ggplot(df, aes(x =dim1, y= dim2,color=Tumor))+ 
+#  geom_point(aes()size=0.5)+ scale_colour_hue(l=c(10,90))
+
+#ggplot(df, aes(x =dim1, y= dim2,color=sample_type))+ geom_point(size=0.5)+facet_wrap(.~Tumor)
+#ggplot(df, aes(x =dim1, y= dim2,color=Tumor))+ geom_point(size=0.5)+facet_wrap(.~sample_type)
+
+```
+
+```{r,eval = FALSE}
+
+#mirna.umap = umap(t(mirna_filtered))
+
+mirna.umap = umap(t(mirna%>%select(!id)))
+
+df <- data.frame(mirna.umap$layout[,1], mirna.umap$layout[,2], names(mirna%>%select(!id)))
+colnames(df) <- c("dim1","dim2", "Label")
+
+
+
+
+df2=merge(df,mapping_mirna,by.x="Label",by.y="cases")
+df2$omics="miRNA"
+
+df=rbind(df1,df2)
+ggplot(df, aes(x =dim1, y= dim2,color=Tumor))+# geom_point(size=0.5)+
+  geom_point(aes(shape=sample_type),size=0.9,alpha=0.5)+
+  facet_grid(omics~.,scale="free")+
+  theme(text = element_text(size = 20))+
+  ggtitle("UMAP of Dataset_Dataset_TCGA samples")
+
+ggsave("./figures/UMAP.pdf",width=10,height=16)
+
+#ggplot(df, aes(x =dim1, y= dim2,color=sample_type))+ geom_point(size=0.5)+facet_wrap(.~Tumor)
+#ggplot(df, aes(x =dim1, y= dim2,color=Tumor))+ geom_point(size=0.5)+facet_wrap(.~sample_type)
+
+#mapping_mirna=mapping_mirna%>%filter(!project=="Dataset_Dataset_TCGA-COAD")
+
+
+```
+
+
+
+
+
+
+```
+
+library(DESeq2)
+
+vulcano=function(resultsObject,title){
+  par(mar=c(5,5,5,5), cex=1.0, cex.main=1.4, cex.axis=1.4, cex.lab=1.4)
+  
+  with(resultsObject, plot(log2FoldChange, -log10(padj), pch=20, main=paste("Volcano plot\n",title), cex=1.0, xlab=bquote(~Log[2]~fold~change), ylab=bquote(~-log[10]~Q~adj~value)))
+  with(subset(resultsObject, padj<0.05 & abs(log2FoldChange)>1), points(log2FoldChange, -log10(padj), pch=20, col="red", cex=0.5))
+  
+
+  abline(v=0, col="black", lty=3, lwd=1.0)
+  abline(v=-1, col="black", lty=4, lwd=2.0)
+  abline(v=1, col="black", lty=4, lwd=2.0)
+  abline(h=-log10(0.05), col="black", lty=4, lwd=2.0)
+}
+
+
+
+deseq_results_mirna=list()
+
+for (tumor in unique(mapping_mirna$Tumor)){
+    mapping_comparison = mapping_mirna  %>% filter(Tumor == tumor) 
+    
+    count_data_comparison = round(as.data.frame(mirna %>% dplyr::select(mapping_comparison$cases)))
+    rownames(count_data_comparison)=mirna$id
+    
+    mapping_comparison$sample_type=factor(mapping_comparison$sample_type,levels=c("Primary_Tumor","Solid_Tissue_Normal"))
+    dds <- DESeqDataSetFromMatrix(countData = count_data_comparison,
+                                  colData = mapping_comparison,
+                                  design= ~ sample_type)
+    dds <- DESeq(dds)
+    res <- results(dds,contrast=c("sample_type","Primary_Tumor","Solid_Tissue_Normal"))
+    results_df <- as.data.frame(res)
+    vulcano(results_df,tumor)
+    deseq_results_mirna[[tumor]]=res
+
+}
+
+
+deseq_results_rna=list()
+if(FALSE){
+for (tumor in unique(mapping_rna$Tumor)){
+    mapping_comparison = mapping_rna  %>% filter(Tumor == tumor) 
+    
+    count_data_comparison = round(as.data.frame(rna %>% dplyr::select(mapping_comparison$cases)))
+    rownames(count_data_comparison)=rna$id
+    
+    mapping_comparison$sample_type=factor(mapping_comparison$sample_type,levels=c("Primary_Tumor","Solid_Tissue_Normal"))
+    dds <- DESeqDataSetFromMatrix(countData = count_data_comparison,
+                                  colData = mapping_comparison,
+                                  design= ~ sample_type)
+    dds <- DESeq(dds)
+    res <- results(dds,contrast=c("sample_type","Primary_Tumor","Solid_Tissue_Normal"))
+    results_df <- as.data.frame(res)
+    vulcano(results_df,tumor)
+    deseq_results_rna[[tumor]]=res
+
+}
+}
+
+```
+
+
+```{r}
+remove_outliers_and_calculate_mean <- function(x) {
+    # Sort the vector
+    sorted_x <- sort(x)
+    
+    # Calculate the number of elements to remove
+    n <- length(x)
+    remove_count <- ceiling(n * 0.1)
+    
+    # Remove the highest and lowest 10 percent
+    trimmed_x <- sorted_x[(remove_count + 1):(n - remove_count)]
+    
+    # Calculate the mean of the trimmed vector
+    mean(trimmed_x)
+}
+```
+
+
+
+```{r}
+
+#todo:
+#mean per sample
+
+
+fcs_mirna=list()
+
+for (tumor in unique(mapping$project)){
+    mapping_comparison = mapping  %>% filter(project == tumor) 
+    
+ 
+    normal_samples=mirna%>%select( unlist(mapping_comparison%>%filter(mapping_comparison$sample_type=="Solid Tissue Normal")%>%select(miRNA)) )
+    
+    plot(apply(normal_samples,1,mean), apply(normal_samples,1,sd),log="xy")
+    ref=apply(normal_samples,MARGIN = 1,remove_outliers_and_calculate_mean)
+    
+    tcases= unname(unlist(mapping_comparison%>%filter(mapping_comparison$sample_type=="Primary Tumor")%>%select(miRNA)))
+    tumor_samples=mirna%>%select( tcases )
+
+    fcs=apply(tumor_samples,MARGIN = 2,function(x)log2(x+1)-log2(ref+1))
+    names(fcs)=tcases
+    
+    fcs=t(t(fcs)-colMeans(fcs))
+    print(plot(apply(fcs,1,mean),apply(fcs,1,sd),main=tumor))
+    print(plot(apply(fcs,2,mean),apply(fcs,2,sd),main=tumor))
+    print(boxplot(apply(fcs,1,mean),main=tumor))
+    
+    fcs_mirna[[tumor]]=fcs
+}
+
+mirna_fc=as.data.frame(do.call(cbind,fcs_mirna))
+mirna_fc$id=mirna$id
+
+
+
+```
+
+
+```{r}
+
+fcs_rna=list()
+normal_samples=rna%>%select( unlist(mapping%>%filter(mapping$sample_type=="Solid Tissue Normal")%>%select(RNA)) )
+
+for (tumor in unique(mapping$project)){
+    mapping_comparison = mapping  %>% filter(project == tumor) 
+    
+ 
+    #normal_samples=rna%>%select( unlist(mapping_comparison%>%filter(mapping_comparison$sample_type=="Solid Tissue Normal")%>%select(RNA)) )
+    ref=apply(normal_samples,MARGIN = 1,remove_outliers_and_calculate_mean)
+    
+    tcases= unname(unlist(mapping_comparison%>%filter(mapping_comparison$sample_type=="Primary Tumor")%>%select(RNA)))
+    tumor_samples=rna%>%select( tcases )
+
+    fcs=apply(tumor_samples,MARGIN = 2,function(x)log2(x+1)-log2(ref+1))
+    names(fcs)=tcases
+    
+    fcs=t(t(fcs)-colMeans(fcs))
+    print(plot(apply(fcs,1,mean),apply(fcs,1,sd),main=tumor))
+    print(plot(apply(fcs,2,mean),apply(fcs,2,sd),main=tumor))
+    print(boxplot(apply(fcs,1,mean),main=tumor))
+    fcs_rna[[tumor]]=fcs
+}
+
+rna_fc=as.data.frame(do.call(cbind,fcs_rna))
+rna_fc$id=rna$id
+```
+
+
+```{r}
+
+cuts=unlist(c(c(0,0.03,0.06,0.09),c(.06,0.09,0.15,0.20),c(.15,0.20,0.8,0.85),c(.8,0.85,0.91,0.94),c(.91,0.94,0.97,1)))
+          
+mirna_long=mirna_fc %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+mirna_long$Tumor=mapping_mirna$Tumor[match(mirna_long$sample,mapping_mirna$cases)]
+
+mirna_long <- mirna_long %>% group_by(id) %>% mutate(centered_fc = count-mean(count))
+mirna_long <- mirna_long %>% group_by(id) %>% mutate(scaled_fc = scale(count))
+
+rna_long=rna_fc %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+rna_long$Tumor=mapping_rna$Tumor[match(rna_long$sample,mapping_rna$cases)]
+rna_long <- rna_long %>% group_by(id) %>% mutate(centered_fc = count-mean(count))
+rna_long <- rna_long %>% group_by(id) %>% mutate(scaled_fc =scale(count))
+
+
+gg1=ggplot(data=mirna_long, aes(x=count)) + 
+  geom_histogram(fill="blue",alpha=0.5,binwidth=.1)+
+  geom_boxplot(y=-10,width=10)+
+  geom_vline(xintercept = quantile(mirna_long$count,probs = cuts),col="red")+
+  xlim(c(-5,5))+
+  ggtitle("FC distribution miRNA")
+gg2=ggplot(data=rna_long, aes(x=count)) + 
+  geom_histogram(fill="blue",alpha=0.5,binwidth=.1)+
+  geom_boxplot(y=-10,width=10)+
+  geom_vline(xintercept = quantile(rna_long$count,probs = cuts),col="red")+
+  xlim(c(-5,5))+
+  ggtitle("FC distribution RNA")
+
+print(cowplot::plot_grid(gg1,gg2))
+
+gg1=NULL
+gg2=NULL
+
+
+
+```
+
+
+
+```{r}
+
+source(FUZZIFIER_PATH)
+
+fc_params=list(
+ quantile(mirna_long$count,probs =c(0,0.03,0.06,0.09)),
+ quantile(mirna_long$count,probs =c(.06,0.09,0.15,0.20)),
+ quantile(mirna_long$count,probs =c(.15,0.20,0.8,0.85)),
+ quantile(mirna_long$count,probs =c(.8,0.85,0.91,0.94)),
+ quantile(mirna_long$count,probs =c(.91,0.94,0.97,1))
+)
+fc_type="trap"
+#fc_params=list(c(-2.25,-2,-1.5,-1.25),c(-1.5,-1.25,-.75,-.5),c(-.75,-.5,.5,.75),c(.5,.75,1.25,1.5),c(1.25,1.5,2,2.25))
+fc_names=c("DOWN","down","NEUTRAL","up","UP")
+
+fc_mirna=generate_fuzzy_concepts(params=fc_params ,type=fc_type,interval=seq(-20,20,by=0.01), names = fc_names)
+plot_fc(fc_mirna,fc_names,color_key=c("DOWN"="darkblue","down"="blue","NEUTRAL"="azure4","up"="orange","UP"="red"),xlim=c(-5,5))
+
+ggsave("./figures/fuzzy_concept_mirna.pdf",width=6,height=4)
+
+
+
+fv_mirna=fuzzify_data(mirna_long,
+                     params=fc_params ,type=fc_type,names = fc_names,
+                     col_features="id",col_value = "count",col_sample = "sample",col_condition = "Tumor")
+
+fuzzy_values_mirna=transform_to_wide(fv_mirna)
+
+
+ggplot(fv_mirna,aes(x=membership,fill=set))+geom_histogram()
+
+```
+
+
+
+
+```{r}
+
+#fc_params=list(c(-3.25,-2.75,-2.25,-1.75),c(-2.25,-1.75,-1.25,-.75), c(-1.25,-.75,.75,1.25) ,c(.75,1.25,1.75,2.25),c(1.75,2.25,2.75,3.25))
+fc_params=list(
+ quantile(rna_long$count,probs =c(0,0.03,0.06,0.09)),
+ quantile(rna_long$count,probs =c(.06,0.09,0.15,0.20)),
+ quantile(rna_long$count,probs =c(.15,0.20,0.8,0.85)),
+ quantile(rna_long$count,probs =c(.8,0.85,0.91,0.94)),
+ quantile(rna_long$count,probs =c(.91,0.94,0.97,1))
+)
+fc_rna=generate_fuzzy_concepts(params=fc_params ,type=fc_type,interval=seq(-20,20,by=0.01), names = fc_names)
+plot_fc(fc_rna,fc_names,color_key=c("DOWN"="darkblue","down"="blue","NEUTRAL"="azure4","up"="orange","UP"="red"),xlim=c(-5,5))
+ggsave("./figures/fuzzy_concept_rna.pdf",width=6,height=4)
+
+
+fv_rna=fuzzify_data(rna_long,
+                     params=fc_params ,type=fc_type,names = fc_names,
+                     col_features="id",col_value = "count",col_sample = "sample",col_condition = "Tumor")
+
+fuzzy_values_rna=transform_to_wide(fv_rna)
+
+ggplot(fv_rna,aes(x=membership,fill=set))+geom_histogram()
+
+
+```
+
+
+
+```{r}
+fv_copy=fv_mirna
+membership_overall=sum(fv_copy$membership)
+ggplot(fv_copy%>%group_by(set)%>%summarise(cardinality=sum(membership),cardinality_perc=sum(membership)/membership_overall),aes(x=set,y=cardinality))+
+  geom_bar(stat="identity")+
+  geom_text(aes(label=paste(round(cardinality_perc,3)*100,"%")), vjust=0) 
+
+
+
+
+fv_copy_per_condition=fv_copy %>% 
+  group_by(condition) %>% 
+  mutate(sum_condition = sum(membership)) %>%
+  group_by(set, condition) %>%  
+  summarise(cardinality = sum(membership),
+            cardinality_perc = unique(cardinality/sum_condition),.groups="keep")
+            
+ggplot(fv_copy_per_condition,aes(x=set,y=cardinality))+
+  geom_bar(stat="identity")+
+  geom_text(aes(label=paste(round(cardinality_perc,3)*100,"%")), vjust=0) +facet_grid(condition~.)+
+  ylim(0,max(fv_copy_per_condition$cardinality)*1.4)+
+  ggtitle("Cardinality of fuzzy sets per condition")
+
+
+#ggplot(fv_copy%>%group_by(set,condition)%>%summarise(cardinality=sum(membership),cardinality_perc=sum(membership)/overall),aes(x=set,y=cardinality))+
+#  geom_histogram()
+
+```
+
+
+
+
+
+```{r}
+
+
+plot_fuzzification=function(feature,data,fc,fc_names,fv,centers){
+  data=data%>%filter(id==feature)
+  fv=fv%>%filter(features==feature)
+  
+   gg1=ggplot(data, aes( y= Tumor,x = count,fill=Tumor)) +
+      geom_density_ridges(scale=5)+
+        geom_vline(xintercept =centers,color="red",linetype="dashed")+
+        ggtitle(paste0("Fuzzification per tumor:",feature))+
+      xlim(min(data$count),max(data$count))+
+      theme(legend.position = "none")
+    
+    gg2=plot_fc(fc_mirna,fc_names,color_key=c("DOWN"="darkblue","down"="blue","NEUTRAL"="azure4","up"="orange","UP"="red"),xlim=c(min(data$count),max(data$count)))
+
+
+    fv_mean=fv%>%group_by(set,condition)%>%summarize(membership=mean(membership))
+    fv_mean$set=factor(fv_mean$set,levels=fc_names)
+    gg3=ggplot(fv_mean,aes(x=set,y=condition,fill=membership))+geom_tile()+ 
+      scale_fill_gradientn(colours = c("white","grey","green","yellow","orange", "red"),limits=c(0,1))
+    
+    
+  gg <- cowplot::plot_grid(gg1, gg2,gg3, ncol = 1, align = "v", axis = "t", rel_heights = c(.4, .2,.4))
+  print(gg)
+}
+
+feature="APOA4"
+plot_fuzzification(feature=feature,data=rna_long,fc=fc_rna,fc_names,fv=fv_rna,centers=c())
+#ggsave("./figures/TP53_example.pdf",width=8,height=6)
+
+feature="hsa-mir-107"
+plot_fuzzification(feature=feature,data=mirna_long,fc=fc_mirna,fc_names,fv=fv_mirna,centers=c())
+ggsave("./figures/hsa-let-7c_example.pdf",width=8,height=6)
+
+
+```
+
+
+```{r}
+#fv_rna=NULL
+#fv_mirna=NULL
+
+fuzzy_values=rbind(fuzzy_values_mirna,fuzzy_values_rna)
+
+fuzzy_values_condition=fuzzy_values%>%group_by(condition,features)%>%  summarise(across(where(is.numeric), ~ mean(.x, na.rm = TRUE)))
+
+write.table(fuzzy_values_condition, "./fuzzy_values_per_condition.tsv",sep="\t",row.names=FALSE,col.names=TRUE,quote=FALSE)
+```
+
+```{r}
+fuzzy_values_condition%>%arrange(-DOWN)
+```
+```{r}
+#find marker and make stats
+
+find_contextandmarker_features=function(fuzzy_values_condition,cutoff=0.75){
+
+filtered_specific_up=fuzzy_values_condition%>%filter((UP)>cutoff )
+filtered_unspecific_up=fuzzy_values_condition%>%filter((UP+up)>cutoff )
+
+filtered_specific_down=fuzzy_values_condition%>%filter((DOWN)>cutoff )
+filtered_unspecific_down=fuzzy_values_condition%>%filter((DOWN+down)>cutoff )
+
+filtered_list=list(filtered_specific_up,filtered_unspecific_up,filtered_specific_down,filtered_unspecific_down)
+stat_list=lapply(filtered_list,function(x)x%>%group_by(features)%>%summarize(count=n(),condition=paste(sort(condition), collapse="+")))
+names(stat_list)=c("specific_up","unspecific_up","specific_down","unspecific_down")
+stat_list=lapply(names(stat_list),function(x){
+  t=stat_list[[x]]
+  temp=names(t)
+  temp[-1]=paste(temp[-1],x,sep="_")
+  names(t)=temp
+  t
+})
+stat_df=stat_list%>% purrr::reduce(full_join, by = "features")
+
+ggplot(stat_df,aes(x=count_specific_up,y=count_unspecific_up))+geom_count()
+
+marker=rbind(
+  stat_df%>%dplyr::filter((count_specific_up==1&count_unspecific_up==1))%>%select(features,condition_specific_up)%>%dplyr::rename(condition = condition_specific_up) %>% add_column(type="UP"),
+  stat_df%>%dplyr::filter((count_specific_down==1&count_unspecific_down==1))%>%select(features,condition_specific_down)%>%dplyr::rename(condition = condition_specific_down) %>% add_column(type="DOWN")
+  )
+marker=merge(marker,fuzzy_values_condition,by=c("features","condition"))
+ggplot(marker,aes(x=condition,fill=type))+geom_bar(stat="count")
+
+marker$type=NULL
+marker$count=NULL
+context=rbind(filtered_unspecific_up,filtered_unspecific_down)
+
+return(list(marker=marker,context=context))
+}
+
+
+find_contextandmarker_features(fuzzy_values_condition)
+#stat_context=rbind(filtered_specific_up,filtered_specific_down)%>%group_by(features)%>%summarize(count=n(),condition=paste(sort(condition), collapse="+"))
+#stat_context$type=ifelse(stat_context$features%in%mirna$id,"miRNA","RNA")
+#ggplot(stat_context,aes(x=as.factor(count),fill=type))+geom_bar(stat="count")
+
+#oldmarker=stat_context%>%filter(count==1)
+
+#ggplot(oldmarker,aes(x=condition,fill=type))+geom_bar(stat="count")
+
+#ggplot(stat_context%>%filter(count<4&count>1),aes(x=condition,fill=type))+geom_bar(stat="count")+facet_wrap(count~.,scale="free_x")+ theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))
+
+
+```
+
+```{r}
+marker%>%arrange(-UP)
+```
+
+
+
+```{r}
+
+library(ceRNAnetsim)
+data ("mirtarbasegene")
+mirtarbasegene$miRNA=gsub("miR","mir",mirtarbasegene$miRNA)
+mirtarbasegene$TYPE="suppressor"
+
+```
+
+```{r}
+source(PNFL_PATH)
+
+conditions=unique(fuzzy_values_condition$condition)
+
+filtered_fuzzy_values_condition=context
+annotated_filtered_networks=sapply(conditions,function(c){
+  
+ filtered_values=filtered_fuzzy_values_condition%>%filter(condition == c)
+ network=mirtarbasegene%>%filter(miRNA %in% filtered_values$features & Target %in% filtered_values$features)
+ if(nrow(network)>0){
+   return(annotate_network(network,filtered_values,RULES_DIR))
+ }else{
+     warnings(paste("No edges left for:",c))
+   }
+
+ 
+},simplify = FALSE,USE.NAMES = TRUE)
+
+
+plot_annotated_network(annotated_filtered_networks[['BRCA']],
+                       filtered_fuzzy_values_condition%>%filter(condition == "BRCA"),
+                       name="Differential network of BRCA",
+                       edge_color_dict=c("suppressor"="red"),
+                       filter_score=0,
+                       save="./figures/BRCA_network_DE_unfiltered.png",
+                       width=15,height=20,layout="fr")
+
+
+plot_annotated_network(annotated_filtered_networks[['BRCA']],filtered_fuzzy_values_condition%>%filter(condition == "BRCA"),name="Regulatory network of BRCA",edge_color_dict=c("suppressor"="red"),filter_score=0.9,save="./figures/BRCA_network_DE_filtered.png",width=10,height=20,layout="fr")
+
+```
+
+
+```{r}
+
+
+mirna_input_long=mirna%>% pivot_longer(!id, names_to = "sample", values_to = "count")
+mirna_input_long$Tumor=mapping_mirna$Tumor[match(mirna_input_long$sample,mapping_mirna$cases)]
+mirna_input_long$sample_type=mapping_mirna$sample_type[match(mirna_input_long$sample,mapping_mirna$cases)]
+
+
+ids=unique(unlist(lapply(annotated_filtered_networks,function(x)x$FROM)))
+
+  for(feature in ids ){
+    
+      print(
+         ggplot(mirna_input_long%>%filter(id==feature), aes( y= Tumor,x =log2(count+1),fill=sample_type)) +
+            geom_density_ridges(scale=5,alpha=0.5)+
+            ggtitle(paste0("Input counts per tumor:",feature))
+     )
+    plot_fuzzification(feature=feature,data=mirna_long%>%filter(id==feature),fc=fc_mirna,fc_names,fv=fv_mirna%>%filter(features==feature),centers=c())
+
+  }
+
+
+
+```
+
+
+```{r}
+
+mapping$pair=paste("id",1:nrow(mapping),sep="_")
+
+test_network=do.call(rbind,lapply(names(annotated_filtered_networks),function(x){
+  temp=annotated_filtered_networks[[x]]%>%filter(score>0.8)%>%select(FROM,TO,TYPE)
+  temp$network=x
+  temp
+}))
+
+
+assign_to_best_network=function(network,fuzzy_values_regulator,fuzzy_values_target,directory_rules,make_plots=TRUE){
+  network=network%>%group_by(network)%>%mutate(network_size=n())
+
+    classes=names(fuzzy_values_regulator)
+    classes=classes[!classes %in% c("sample","condition","features")]
+    
+
+    detailed_edges=do.call(rbind, lapply(1:nrow(mapping),function(c) cbind(network,rbind(mapping[rep(c,nrow(network))   ,]    ))))
+    detailed_edges=merge(detailed_edges,fuzzy_values_target,by.x=c("TO","RNA"),by.y=c("features","sample"))
+    detailed_edges=merge(detailed_edges,fuzzy_values_regulator,by.x=c("FROM","miRNA"),by.y=c("features","sample"), suffixes = c(".TO",".FROM"))
+    
+    
+    files_rules=list.files(directory_rules)
+    rules=lapply(files_rules,function(x)as.matrix(read.table(paste0(directory_rules,x),header=FALSE,sep="\t")))
+    names(rules)=gsub(".tsv","",files_rules)
+
+    
+
+    edge_pred=as.data.frame(matrix(NA, nrow = nrow(detailed_edges), ncol = length(classes)))
+     for(r in names(rules)){
+                   edge_pred[detailed_edges["TYPE"]==r,]<- t(apply(detailed_edges[detailed_edges["TYPE"]==r,paste(classes,"FROM",sep=".")], 1, function(row) row %*%  rules[[r]]))
+
+     }
+    
+    
+        colnames(edge_pred)=paste(classes,"PRED",sep=".")
+        detailed_edges=cbind(detailed_edges,edge_pred)
+        rowwise_euclidean <- function(A, B) {
+          sqrt(rowSums((A - B)^2))
+            }
+        pred_cols <- paste(classes, "PRED", sep = ".")
+        to_cols   <- paste(classes, "TO", sep = ".")
+    
+        detailed_edges$pred_diff=rowwise_euclidean(detailed_edges[pred_cols],detailed_edges[to_cols])
+
+       detailed_edges$score=1-normalize_minmax(detailed_edges$pred_diff,min=0,max=length(classes)-1)
+
+network_summary=detailed_edges%>%group_by(pair,network)%>%summarise(mean_score=mean(score),robust_mean_score=remove_outliers_and_calculate_mean(score),origin=unique(project),network_size=unique(network_size))
+
+
+
+if(make_plots){print(
+  ggplot(network_summary,aes(y=mean_score,x=as.factor(network),group=pair,color=origin))+geom_line(alpha=0.02)+facet_wrap(.~origin)+
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))
+)}
+
+best_entries <- network_summary %>%
+  group_by(pair) %>%
+      slice_max(order_by = mean_score, n = 1)
+
+score_overall=mean(best_entries$mean_score)
+
+if(make_plots){print(
+ggplot(best_entries,aes(y=mean_score,x=as.factor(network)))+geom_boxplot()+geom_hline(yintercept=score_overall,color="red")
+)}
+
+confusion=best_entries%>%group_by(network,origin)%>%summarise(count=n())
+confusion_scaled=confusion%>%group_by(origin)%>%mutate(count=count/sum(count))
+
+if(make_plots){print(
+ggplot(confusion_scaled,aes(x=network,y=origin,fill=count))+geom_tile()+ geom_text(aes(label=round(count,2)),color="white")
+)}
+  return(list(new_mapping=best_entries,score=score_overall))
+}
+
+
+#####
+#####
+#####
+#####
+#####
+
+assign_to_best_network <- function(network, fuzzy_values_regulator, fuzzy_values_target, directory_rules, make_plots = TRUE) {
+  library(dplyr)
+  library(ggplot2)
+  
+  # Compute network size for each group
+  network <- network %>%
+    group_by(network) %>%
+    mutate(network_size = n())
+  
+  # Define classes (excluding metadata)
+  classes <- setdiff(names(fuzzy_values_regulator), c("sample", "condition", "features"))
+  
+  # Expand network with mapping (efficiently creating row-wise combinations)
+  detailed_edges <- network %>%
+    bind_rows(lapply(1:nrow(mapping), function(c) {
+      cbind(network, mapping[rep(c, nrow(network)), ])
+    }))
+  
+  # Merge fuzzy values for target and regulator
+  detailed_edges <- detailed_edges %>%
+    merge(fuzzy_values_target, by.x = c("TO", "RNA"), by.y = c("features", "sample")) %>%
+    merge(fuzzy_values_regulator, by.x = c("FROM", "miRNA"), by.y = c("features", "sample"), suffixes = c(".TO", ".FROM"))
+  
+  # Load and store rule matrices
+  rule_files <- list.files(directory_rules, full.names = TRUE)
+  rules <- setNames(
+    lapply(rule_files, function(file) as.matrix(read.table(file, header = FALSE, sep = "\t"))),
+    gsub(".tsv", "", basename(rule_files))
+  )
+  
+  # Compute edge predictions
+  edge_pred <- matrix(NA, nrow = nrow(detailed_edges), ncol = length(classes))
+  colnames(edge_pred) <- paste(classes, "PRED", sep = ".")
+  
+  for (r in names(rules)) {
+    mask <- detailed_edges$TYPE == r
+    edge_pred[mask, ] <- t(apply(detailed_edges[mask, paste(classes, "FROM", sep = ".")], 1, function(row) row %*% rules[[r]]))
+  }
+  
+  # Bind predictions to detailed_edges
+  detailed_edges <- cbind(detailed_edges, as.data.frame(edge_pred))
+  
+  # Compute Euclidean distance efficiently
+  rowwise_euclidean <- function(A, B) sqrt(rowSums((A - B)^2))
+  
+  pred_cols <- paste(classes, "PRED", sep = ".")
+  to_cols <- paste(classes, "TO", sep = ".")
+  
+  detailed_edges$pred_diff <- rowwise_euclidean(detailed_edges[pred_cols], detailed_edges[to_cols])
+  
+  # Normalize scores
+  detailed_edges$score <- 1 - normalize_minmax(detailed_edges$pred_diff, min = 0, max = length(classes) - 1)
+  
+  # Compute network summary statistics
+  network_summary <- detailed_edges %>%
+    group_by(pair, network) %>%
+    summarise(
+      mean_score = mean(score, na.rm = TRUE),
+      robust_mean_score = remove_outliers_and_calculate_mean(score),
+      origin = unique(project),
+      network_size = unique(network_size),
+      .groups = "drop"
+    )
+  
+  # Plot network summary (if enabled)
+  if (make_plots) {
+    print(
+      ggplot(network_summary, aes(y = mean_score, x = as.factor(network), group = pair, color = origin)) +
+        geom_line(alpha = 0.02) +
+        facet_wrap(~origin) +
+        theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))
+    )
+  }
+  
+  # Select best network entries per pair
+  best_entries <- network_summary %>%
+    group_by(pair) %>%
+    slice_max(order_by = mean_score, n = 1) %>%
+    ungroup()
+  
+  # Compute overall score
+  score_overall <- mean(best_entries$mean_score, na.rm = TRUE)
+  
+  # Plot best entries (if enabled)
+  if (make_plots) {
+    print(
+      ggplot(best_entries, aes(y = mean_score, x = as.factor(network))) +
+        geom_boxplot() +
+        geom_hline(yintercept = score_overall, color = "red")
+    )
+  }
+  
+  # Compute confusion matrix
+  confusion <- best_entries %>%
+    group_by(network, origin) %>%
+    summarise(count = n(), .groups = "drop")
+  
+  # Normalize counts per origin
+  confusion_scaled <- confusion %>%
+    group_by(origin) %>%
+    mutate(count = count / sum(count))
+  
+  # Plot confusion matrix (if enabled)
+  if (make_plots) {
+    print(
+      ggplot(confusion_scaled, aes(x = network, y = origin, fill = count)) +
+        geom_tile() +
+        geom_text(aes(label = round(count, 2)), color = "white")
+    )
+  }
+  
+  # Return results as a list
+  return(list(new_mapping = best_entries, score = score_overall))
+}
+
+
+results=assign_to_best_network(network=test_network,fuzzy_values_regulator=fuzzy_values_mirna,fuzzy_values_target=fuzzy_values_rna,directory_rules=RULES_DIR
+,make_plots=TRUE)
+
+    
+```
+
+
+```{r}
+directory_rules=RULES_DIR
+detailed_edge_list=list()
+
+for(n in names(annotated_filtered_networks)){
+   test_network=annotated_filtered_networks[[n]]%>%filter(score>0.9)%>%select(FROM,TO,TYPE)
+   
+   
+    classes=names(fuzzy_values)
+    classes=classes[!classes %in% c("sample","condition","features")]
+    
+    
+    
+    
+    detailed_edges=do.call(rbind, lapply(1:nrow(mapping),function(c) cbind(test_network,rbind(mapping[rep(c,nrow(test_network))   ,]    ))))
+    
+    detailed_edges=merge(detailed_edges,fuzzy_values,by.x=c("TO","RNA"),by.y=c("features","sample"))
+
+    detailed_edges=merge(detailed_edges,fuzzy_values,by.x=c("FROM","miRNA"),by.y=c("features","sample"), suffixes = c(".TO",".FROM"))
+    
+    
+    files_rules=list.files(directory_rules)
+    rules=lapply(files_rules,function(x)as.matrix(read.table(paste0(directory_rules,x),header=FALSE,sep="\t")))
+    names(rules)=gsub(".tsv","",files_rules)
+
+    
+    for(r in names(rules)){
+      if(nrow(detailed_edges[detailed_edges["TYPE"]==r,])>0){
+        
+  detailed_edges[detailed_edges["TYPE"]==r,] %*%rules[[r]] 
+
+      }
+      
+    }
+
+    
+    
+    edge_pred=t(as.data.frame(apply(detailed_edges,MARGIN = 1,function(x){
+        for(r in names(rules)){
+            if(x["TYPE"]==r){
+               return( as.numeric(x[paste(classes,"FROM",sep=".")]) %*%  rules[[r]])
+            }
+
+        }
+                     return(rep(0,length(classes))) 
+
+    })))
+    colnames(edge_pred)=paste(classes,"PRED",sep=".")
+    detailed_edges=cbind(detailed_edges,edge_pred)
+
+    detailed_edges$pred_diff=apply(detailed_edges,MARGIN=1,function(x)emd_1d(matrix(x[paste(classes,"PRED",sep=".")]),matrix(x[paste(classes,"TO",sep=".")]) ))
+    detailed_edges$score=1-normalize_minmax(detailed_edges$pred_diff)
+    detailed_edge_list[[n]]=detailed_edges
+    
+}
+
+```
+
+
+
+```{r}
+
+
+   directory_rules=RULES_DIR
+   test_network=annotated_filtered_networks[[1]]%>%filter(score>0.9)%>%select(FROM,TO,TYPE)
+   
+   
+    classes=names(fuzzy_values)
+    classes=classes[!classes %in% c("sample","condition","features")]
+
+   #detailed_edges=merge(test_network,fuzzy_values,by.x="FROM",by.y="features",all.x=TRUE)
+   detailed_edges=merge(test_network,fuzzy_values,by.x="FROM",by.y="features",all.x=TRUE)
+
+    colnames(detailed_edges)[colnames(detailed_edges)%in%classes]=paste(colnames(detailed_edges)[colnames(detailed_edges)%in%classes],"FROM",sep=".")
+
+    
+    
+    files_rules=list.files(directory_rules)
+    rules=lapply(files_rules,function(x)as.matrix(read.table(paste0(directory_rules,x),header=FALSE,sep="\t")))
+    names(rules)=gsub(".tsv","",files_rules)
+
+    edge_pred=t(as.data.frame(apply(detailed_edges,MARGIN = 1,function(x){
+        for(r in names(rules)){
+            if(x["TYPE"]==r){
+               return( as.numeric(x[paste(classes,"FROM",sep=".")]) %*%  rules[[r]])
+            }
+
+        }
+                     return(rep(0,length(classes))) 
+
+    })))
+    colnames(edge_pred)=paste(classes,"PRED",sep=".")
+    detailed_edges=cbind(detailed_edges,edge_pred)
+
+    detailed_edges_comp=merge(test_network,fuzzy_values,by.x="TO",by.y="features",all.x=TRUE)
+    colnames(detailed_edges_comp)[colnames(detailed_edges_comp)%in%classes]=paste(colnames(detailed_edges_comp)[colnames(detailed_edges_comp)%in%classes],"TO",sep=".")
+
+    
+    pred_results=list()
+    mapping_t=mapping%>%filter(sample_type=="Primary Tumor")
+    for( i in 1:nrow(mapping_t)){
+          m1=detailed_edges%>%filter(sample==unlist(mapping_t[i,"miRNA"]))
+    
+    m2=detailed_edges_comp%>%filter(sample==unlist(mapping_t[i,"RNA"]))
+
+    mm=merge(m1,m2,by=c("FROM","TO"))
+    
+    
+    mm$pred_diff=apply(mm,MARGIN=1,function(x)emd_1d(matrix(x[paste(classes,"PRED",sep=".")]),matrix(x[paste(classes,"TO",sep=".")]) ))
+    mm$score=1-normalize_minmax(mm$pred_diff)
+    mm$comp=i
+    pred_results[[i]]=mm
+      
+    }
+    
+    pred_results_d=do.call(rbind,pred_results)
+    
+    pred_results_s=pred_results_d%>%group_by(comp)%>%summarise(mean=mean(score),sd=sd(score))
+    ggplot(pred_results_s,aes(mean))+geom_histogram()
+    
+
+  
+    
+```
+
+
+```{r}
+#unique(fuzzy_values_mirna$sample[fuzzy_values_mirna$sample %in% fuzzy_values_rna$sample])
+
+test=mapping%>% sample_n(100) 
+test_results=list()
+
+fuzzy_values=as.data.frame(fuzzy_values)
+for(testsample in test$cases.submitter_id){
+
+testsamples=unname(unlist((mapping%>%filter(cases.submitter_id==testsample))[1,c("cases.x","cases.y" )]))
+
+   fv_test=fuzzy_values%>%filter(sample%in%unique(testsamples))
+   filtered_fv_test=fv_test
+   
+   
+eval_networks=sapply(conditions,function(c){
+  if(!is.null(annotated_filtered_networks[[c]])){
+   test_network=annotated_filtered_networks[[c]]%>%filter(score>0.9)
+   
+#%>%filter((UP+up)>0.7 | (DOWN+down) >0.7)
+   
+if(!is.null(test_network)){
+   tempnet=annotate_network(test_network%>%select(FROM,TO,TYPE),filtered_fv_test,RULES_DIR)
+  tempnet$condition=c 
+   tempnet
+}}
+},simplify = FALSE,USE.NAMES = TRUE)
+
+nets=do.call(rbind,eval_networks)
+#ggplot(nets,aes(y=score,x=condition))+geom_boxplot(alpha=0.5)
+
+summarized=nets%>%group_by(condition)%>%summarise(mean_score=mean(score))
+best_result=unname(unlist(summarized%>%filter(mean_score==max(mean_score,na.rm=TRUE))))
+test_results[[testsample]]=c(testsample,(mapping%>%filter(cases.submitter_id==testsample))[1,"Tumor.x"],best_result )
+}
+```
+
+```{r}
+test_results_plot=as.data.frame(do.call(rbind,test_results))
+names(test_results_plot)=c("case","condition","prediction","score")
+
+ggplot(test_results_plot, aes(condition, prediction)) +
+ geom_count()
+
+```

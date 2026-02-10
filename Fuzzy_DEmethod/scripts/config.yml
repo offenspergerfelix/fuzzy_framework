@@ -1,0 +1,110 @@
+signals:
+  name: "heatshock"
+  input_folder: "../input/"
+  mapping_file: "condition.map"
+  pairs_file: "condition.pairs"
+  signal_file: "complex_yeast_heatshock.tsv"
+  output_folder: "../input/output"
+  fuzzy_centers: "fuzzy.centers" 
+  use_rank: FALSE
+  all_combinations: TRUE
+  fcs_to_zero: FALSE
+foldchanges:
+  name: "foldchanges"
+  input_folder: "../input_foldchanges/"
+  mapping_file: "condition.map"
+  pairs_file: "condition.pairs"
+  signal_file: "foldchanges.tsv"
+  output_folder: "../input_foldchanges/output"
+  fuzzy_centers: "fuzzy.centers" 
+  use_rank: FALSE
+  all_combinations: TRUE
+  fcs_to_zero: FALSE
+local2:
+  name: "heatshock"
+  input_folder: "data/input/"
+  mapping_file: "condition.map"
+  pairs_file: "condition.pairs"
+  signal_file: "Reschke_rawcounts.tsv"
+  output_folder: "output"
+  fuzzy_centers: "fuzzy.centers" 
+  use_rank: FALSE
+  all_combinations: TRUE
+  fcs_to_zero: FALSE
+default:
+  name: "heatshock"
+  input_folder: "data/github/Empire/"
+  mapping_file: "condition.map"
+  pairs_file: "condition.pairs"
+  signal_file: "Reschke_rawcounts.tsv"
+  output_folder: "output"
+  fuzzy_centers: "fuzzy.centers" 
+  use_rank: FALSE
+  all_combinations: TRUE
+  fcs_to_zero: FALSE
+rna_seq_foratac:
+  name: "heatshock"
+  input_folder: "data/RNAseq_for_ATAC/"
+  mapping_file: "condition.map"
+  pairs_file: "condition.pairs"
+  signal_file: "merged_star_counts.tsv"
+  output_folder: "output"
+  fuzzy_centers: "fuzzy.centers" 
+  use_rank: FALSE
+  all_combinations: TRUE
+  fcs_to_zero: FALSE
+not_runnable_atac:
+  name: "ATAC"
+  input_folder: "data/ATAC/"
+  mapping_file: "condition.map"
+  pairs_file: "condition.pairs"
+  signal_file: "Megadepth_basepair_coverage_promoterRegions_sorted.tsv"
+  output_folder: "output"
+  fuzzy_centers: "fuzzy.centers" 
+  use_rank: FALSE
+  all_combinations: TRUE
+  fcs_to_zero: FALSE
+atac:
+  name: "ATAC"  
+  input_folder: "data/ATAC/"
+  mapping_file: "condition.map"
+  pairs_file: "condition.pairs"
+  signal_file: "Feature_counts_georg.tsv"
+  output_folder: "output"
+  fuzzy_centers: "fuzzy.centers" 
+  use_rank: FALSE
+  all_combinations: TRUE
+  fcs_to_zero: FALSE
+atac_sampled:
+  name: "ATAC"
+  input_folder: "data/ATAC/"
+  pairs_file: "condition.pairs"
+  mapping_file: "condition.map"
+  signal_file: "only_proms_n10_K10000.tsv"
+  output_folder: "output"
+  fuzzy_centers: "fuzzy.centers" 
+  use_rank: FALSE
+  all_combinations: TRUE
+  fcs_to_zero: TRUE
+hundelshausen_symbols:
+  name: "hundelshausen"
+  input_folder: "data/Fuzzifier_example/Example_hundelshausen/"
+  pairs_file: "condition.pairs"
+  mapping_file: "condition.map"
+  signal_file: "Count_matrix_megakaryocyte_pilot_pvh.tsv"
+  output_folder: "output"
+  fuzzy_centers: "fuzzy.centers" 
+  use_rank: FALSE
+  all_combinations: TRUE
+  fcs_to_zero: FALSE
+hundelshausen_id:
+  name: "hundelshausen"
+  input_folder: "data/Fuzzifier_example/Example_hundelshausen/"
+  pairs_file: "condition.pairs"
+  mapping_file: "condition.map"
+  signal_file: "Count_matrix_megakaryocyte_ids.tsv"
+  output_folder: "output"
+  fuzzy_centers: "fuzzy.centers" 
+  use_rank: FALSE
+  all_combinations: FALSE
+  fcs_to_zero: FALSE

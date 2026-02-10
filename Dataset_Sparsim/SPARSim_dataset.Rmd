@@ -1,0 +1,956 @@
+---
+title: "SPARSim"
+output: html_document
+date: "2022-12-06"
+---
+
+```{r setup}
+library(SPARSim)
+library(dplyr)
+library(Seurat)
+library(qusage)
+library(stringr)
+library(KEGGREST)
+library(org.Hs.eg.db)
+library(tidyverse)    
+library(ggpubr)
+
+
+```
+
+
+```{r Define pathways}
+
+hsa_path_eg  <- keggLink("pathway", "hsa") %>% 
+    tibble(pathway = ., eg = sub("hsa:", "", names(.)))
+
+hsa_kegg_anno <- hsa_path_eg %>%
+    mutate(
+        symbol = mapIds(org.Hs.eg.db, eg, "SYMBOL", "ENTREZID"),
+        ensembl = mapIds(org.Hs.eg.db, eg, "ENSEMBL", "ENTREZID")
+    )
+
+pathways=hsa_kegg_anno[,c("pathway","symbol")]
+names(pathways)=c("term","gene")
+all_pathways=unique(pathways$term)
+
+```
+```{r Seurat}
+
+
+run_seurat=function(count_matrix,genes,condition_vector){
+
+rownames(count_matrix)=gsub("_","-",make.names((genes)))
+colnames(count_matrix)=gsub("_","-",make.names(colnames(count_matrix)))
+
+sObject <- Seurat::CreateSeuratObject(counts = count_matrix, project = "simulated", min.cells = 3, min.features = 200)
+#sObject[["percent.mt"]] <- PercentageFeatureSet(sObject, pattern = "^MT-")
+
+#VlnPlot(sObject, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3)
+#plot1 <- FeatureScatter(sObject, feature1 = "nCount_RNA", feature2 = "percent.mt")
+#plot2 <- FeatureScatter(sObject, feature1 = "nCount_RNA", feature2 = "nFeature_RNA")
+#sObject <- NormalizeData(sObject, normalization.method = "LogNormalize", scale.factor = 10000)
+#sObject <- FindVariableFeatures(sObject, selection.method = "vst", nfeatures = 2000)
+#top10 <- head(VariableFeatures(sObject), 10)
+# plot variable features with and without labels
+#plot1 <- VariableFeaturePlot(sObject)
+#plot2 <- LabelPoints(plot = plot1, points = top10, repel = TRUE)
+
+all.genes <- rownames(sObject)
+sObject <- ScaleData(sObject, features = all.genes)
+
+#sObject <- RunPCA(sObject, features = VariableFeatures(object = sObject))
+#print(sObject[["pca"]], dims = 1:5, nfeatures = 5)
+#VizDimLoadings(sObject, dims = 1:2, reduction = "pca")
+#DimPlot(sObject, reduction = "pca")
+
+#DimHeatmap(sObject, dims = 1, cells = 500, balanced = TRUE)
+#DimHeatmap(sObject, dims = 1:15, cells = 500, balanced = TRUE)
+#sObject <- FindNeighbors(sObject, dims = 1:1)
+#sObject <- FindClusters(sObject, resolution = 0.5)
+#head(Idents(sObject), 5)
+
+#sObject <- RunUMAP(sObject, dims = 1:10)
+#DimPlot(sObject, reduction = "umap")
+
+sObject[["cell_names"]] <- condition_vector
+#DimPlot(sObject, group.by = "cell_names") 
+
+
+
+
+Idents(sObject) <- "cell_names"
+
+
+de.markers <- FindMarkers(sObject, ident.2 = "condA", ident.1 = "condB")
+return(de.markers)
+
+}
+
+
+```
+
+
+```{r , results='hide'}
+
+## STEP 0: load simulation preset and extract parameter values
+
+# Load Bacher parameter preset
+data(Bacher_param_preset) # Bacher_param_preset
+
+# Extract intensity, variability and library size parameters from the first experimental condition of Bacher data preset (i.e. Bacher_C1)
+param_preset <- Bacher_param_preset$Bacher_C1
+intensity <- param_preset$intensity
+variability <- param_preset$variability
+lib_size <- param_preset$lib_size
+genes=names(intensity)
+
+condition_vector=c(rep("condA",75),rep("condB",75))
+
+## STEP 1: Prepare simulation parameters for condition A**
+cond_A_param <- SPARSim_create_simulation_parameter(
+                                  intensity = intensity, 
+                                  variability = variability, 
+                                  library_size = sample(lib_size, size = 75), 
+                                  condition_name = "cond_A")
+
+
+## STEP 2: Prepare fold-change multipliers
+
+# not DE genes will have a fold change between 0.25 and 4
+not_DE_multiplier <- 2^c(rnorm(n = length(genes), mean = 0, sd = 1))
+
+names(not_DE_multiplier)=genes
+# DE genes will have a fold change less than 0.25 or greater than 4
+# here we simulate 400 fold-changes lower than 0.25 and 600 fold changes greater than 4
+
+# In this example, the first 1000 genes will be the DE ones, while the last 16128 will be the not DE ones
+set.seed(11) 
+
+n_simulation=100
+pathways_per_trend=5
+
+all_pathways=unique(pathways$term)
+random_pathways=sample(all_pathways, n_simulation*pathways_per_trend,replace = TRUE)
+random_pathways=(split(random_pathways,1:n_simulation))
+
+simulation_results=list()
+de_results=list()
+altered_genes=list()
+for(pws in random_pathways){
+
+   pws= unlist(pws)
+   
+   genes_to_alter=list()
+   for(c in pws){
+        genes_to_alter[[c]]=pathways[pathways$term==c,"gene"]
+   }  
+   altered_genes[[length(altered_genes)+1]] =genes_to_alter
+   all_genes_to_alter_up=unique(unlist(genes_to_alter))
+   all_genes_to_alter_up=all_genes_to_alter_up[all_genes_to_alter_up %in% genes]
+
+   all_genes_to_alter=all_genes_to_alter_up
+
+  fold_change_multiplier <- not_DE_multiplier
+
+
+  fold_change_multiplier[all_genes_to_alter_up]= fold_change_multiplier[all_genes_to_alter_up]*6
+  intensity[all_genes_to_alter_up]= intensity[all_genes_to_alter_up]+1
+
+  
+df <- data.frame(x = log2(intensity), y =log2( intensity * fold_change_multiplier))
+p <- ggplot(df, aes(x, y)) + geom_point() + theme_classic()+
+  geom_abline()
+ggExtra::ggMarginal(p, type = "histogram")
+
+
+  ## STEP 3: Prepare simulation parameters for condition B
+  cond_B_param <- SPARSim_create_simulation_parameter(
+                                    intensity = intensity * fold_change_multiplier, # apply the fold-changes 
+                                    variability = variability, 
+                                    library_size = sample(lib_size, size = 75), 
+                                    condition_name = "cond_B")
+  
+  ## STEP 4: Run simulation
+  
+  # Create the global parameter
+  SPARSim_param_with_DE <- list(cond_A = cond_A_param, cond_B = cond_B_param)
+  
+  # Run SPARSim simulation
+  
+  sim_res=SPARSim_simulation(SPARSim_param_with_DE)
+  simulation_results[[length(simulation_results)+1]] <- sim_res
+    
+  de.markers=run_seurat(sim_res$count_matrix,genes,condition_vector)
+
+           
+  de_results[[length(de_results)+1]] <- de.markers
+  
+  
+  print(
+    ggplot(de.markers,aes(x=avg_log2FC,y=-log10(p_val)))+geom_point()+
+             geom_point(data=de.markers%>%filter(avg_log2FC>2 & p_val_adj<0.05),col="red")+
+            geom_point(data=de.markers%>%filter(avg_log2FC<(-2) & p_val_adj<0.05),col="blue")+
+       geom_point(data=de.markers%>%filter(row.names(de.markers) %in% all_genes_to_alter),col="orange")
+      
+    )
+}
+  
+```
+de_results
+
+```{r }
+#saveRDS(de_results, "./de_results.rds")
+#saveRDS(simulation_results, "./simulation_results.rds")
+#saveRDS(random_pathways, "./random_pathways.rds")
+
+```
+
+
+```{r }
+
+
+
+de_results=readRDS( "./de_results.rds")
+simulation_results=readRDS("./simulation_results.rds")
+random_pathways=readRDS( "./random_pathways.rds")
+
+
+```
+
+
+```{r}
+de.markers=de_results[[1]]
+
+
+ pws=unlist(random_pathways[[1]])
+   
+   genes_to_alter=list()
+   for(c in pws){
+        genes_to_alter[[c]]=pathways[pathways$term==c,"gene"]
+   } 
+   
+   all_genes_to_alter=unique(unlist(genes_to_alter))
+ print(
+    ggplot(de.markers,aes(x=avg_log2FC,y=-log10(p_val)))+geom_point()+
+             geom_point(data=de.markers%>%filter(avg_log2FC>1 & p_val_adj<0.05),col="red")+
+            geom_point(data=de.markers%>%filter(avg_log2FC<(-1) & p_val_adj<0.05),col="blue")+
+       geom_point(data=de.markers%>%filter(row.names(de.markers) %in% all_genes_to_alter),col="orange")
+      
+    )
+```
+
+
+```{r}
+source("data/Fuzzifier_tidyverse/fuzzifier.R")
+
+i=1
+    de.markers=de_results[[i]]
+  
+  
+    signif_genes=rownames(de.markers%>%filter(avg_log2FC>1 &p_val_adj<0.05))
+    ora <-as.data.frame( clusterProfiler::enricher(signif_genes, TERM2GENE=pathways))
+    
+    
+    fcs=unlist(de.markers$avg_log2FC)
+    names(fcs)=rownames(de.markers)
+    #fcs=fcs[de.markers$p_val_adj<0.05]
+    fcs=sort(fcs,decreasing = TRUE)
+    gsea <-as.data.frame(clusterProfiler::GSEA(fcs, TERM2GENE = pathways,verbose=FALSE,eps=0))
+    
+    
+    
+    de.markers=as.data.frame(de.markers)
+    de.markers$p_val_adj[is.na(de.markers$p_val_adj)]=1
+    de.markers[de.markers$p_val_adj>=0.05,2]=0
+    
+    de.markers$sample="test"
+    de.markers$condition=i
+    de.markers$feature=rownames(de.markers)
+
+    fv_tri=fuzzify_data(de.markers,type="tri",params=list(c(-2,-1,0),c(-1,0,1),c(0,1,2)) , names = c("DOWN","NEUTRAL","UP"),
+                        col_value="avg_log2FC",col_features="feature",col_sample=NULL,col_condition=NULL)
+    #memberships_tri=get_pathway_memberships(fv_tri %>% subset(set=="UP") ,pathways)
+    
+# -----------------------------
+# Continuous hypergeometric p-value for fractional memberships
+# -----------------------------
+# -----------------------------
+# Continuous hypergeometric using Gamma function
+# -----------------------------
+phyper_gamma <- function(X, K, N, M) {
+  # X: observed membership in pathway (can be fractional)
+  # K: pathway size (sum of memberships in pathway)
+  # N: total membership in query (sum of memberships selected)
+  # M: total background size (sum of all memberships)
+  
+  # Boundaries
+  X <- max(0, min(X, min(K, N)))
+  K <- max(K, 0)
+  N <- max(N, 0)
+  M <- max(M, 0)
+  
+  # Helper function: generalized binomial coefficient
+  gchoose <- function(a, b) {
+    return(exp(lgamma(a + 1) - lgamma(b + 1) - lgamma(a - b + 1)))
+  }
+  
+  # Compute generalized hypergeometric pmf
+  pmf <- gchoose(K, X) * gchoose(M - K, N - X) / gchoose(M, N)
+  
+  # Cumulative p-value: P(X >= observed)
+  # Sum over small increments (numerical integration)
+  n_steps <- 1000
+  xs <- seq(X, min(K,N), length.out = n_steps)
+  pmf_vals <- gchoose(K, xs) * gchoose(M - K, N - xs) / gchoose(M, N)
+  pval <- sum(pmf_vals) / n_steps
+  
+  return(min(max(pval, 0), 1))
+}
+
+
+# -----------------------------
+# Permutation-based weighted hypergeometric
+# -----------------------------
+phyper_perm <- function(fv_membership, genes_in_pathway, n_perm = 10000) {
+  # fv_membership: vector of membership scores for all features
+  # genes_in_pathway: indices of genes in the pathway
+  # n_perm: number of permutations
+  obs <- sum(fv_membership[genes_in_pathway])
+  n_genes <- length(genes_in_pathway)
+  perm_vals <- numeric(n_perm)
+  
+  for(i in 1:n_perm){
+    sampled <- sample(fv_membership, n_genes, replace = FALSE)
+    perm_vals[i] <- sum(sampled)
+  }
+  
+  # empirical p-value: fraction of permutations >= observed
+  pval <- (sum(perm_vals >= obs) + 1) / (n_perm + 1)
+  return(pval)
+}
+
+# -----------------------------
+# Compute p-values with zscore/ecdf, continuous hypergeometric, or permutation
+# -----------------------------
+compute_pvalues <- function(pw_membership, pw_size, set_membership,universe, fv_membership = NULL, pathways_genes = NULL,method = "zscore", cutoffs = c(0,4,10,50,100,10000), n_perm = 10000) {
+  pw_freq <- pw_membership / pw_size
+  pw_freq[is.na(pw_freq)] <- 0
+  pvals <- rep(1, length(pw_freq))
+  
+  cuts <- cut(pw_size, cutoffs)
+  
+  for(c in unique(cuts)){
+    idx <- which(cuts == c)
+    pwf <- pw_freq[idx]
+    pwf[is.na(pwf)] <- 0
+    
+    if(method == "zscore"){
+      # z-score & empirical CDF
+      pw_zscore <- rep(0, length(pwf))
+      nonzero <- which(pwf != 0)
+      if(length(nonzero) > 1){
+        pw_zscore[nonzero] <- (pwf[nonzero] - mean(pwf[nonzero])) / sd(pwf[nonzero])
+        cdf <- ecdf(abs(pw_zscore))
+        pval <- sapply(pw_zscore, function(x) if(x < 0) 1 else 1 - cdf(x))
+        pvals[idx] <- pval
+      } else if(length(nonzero) == 1){
+        pvals[idx] <- 0.5
+      }
+    } else if(method == "hypergeometric"){
+      # Continuous hypergeometric
+      M <- universe
+      for(i in seq_along(idx)){
+        X <- pw_membership[idx[i]]
+        K <- pw_size[idx[i]]
+        N <- set_membership[idx[i]]
+        pvals[idx[i]] <- phyper_gamma(X, K, N, M)
+      }
+    } else if(method == "hypergeometric_permutation"){
+      # Permutation-based weighted hypergeometric
+      if(is.null(fv_membership) | is.null(pathways_genes)){
+        stop("fv_membership and pathways_genes must be provided for permutation method")
+      }
+      for(i in seq_along(idx)){
+        pw_genes <- pathways_genes[[idx[i]]]
+        pvals[idx[i]] <- phyper_perm(fv_membership, pw_genes, n_perm = n_perm)
+      }
+    } else {
+      stop("method must be 'zscore', 'hypergeometric', or 'hypergeometric_permutation'")
+    }
+  }
+  
+  pvals[pw_freq == 0] <- 1
+  return(pvals)
+}
+
+# -----------------------------
+# Main function: get pathway memberships with p-values
+# -----------------------------
+get_pathway_memberships <- function(fv_results, pathways, universe=NULL,method = "zscore", n_perm = 10000) {
+  memberships_pw <- data.frame(matrix(ncol = 6, nrow = 0))
+  names(memberships_pw) <- c("pw_name","pw_freq","pw_membership","pw_size","set_membership","p_value")
+  
+  pathways_genes <- list()  # store indices for permutation
+  all_genes <- fv_results$feature
+  
+  for(p in unique(pathways$term)){
+    genes <- unlist(pathways$gene[pathways$term == p])
+    n_genes <- length(genes)
+    membership_pw <- sum(fv_results$membership[fv_results$feature %in% genes])
+    membership_set <- sum(fv_results$membership)
+    freq <- membership_pw / n_genes
+    memberships_pw[nrow(memberships_pw)+1,] <- c(p, freq, membership_pw, n_genes, membership_set, NA)
+    
+    # store indices of genes for permutation
+    pathways_genes[[length(pathways_genes) + 1]] <- which(all_genes %in% genes)
+  }
+  
+  memberships_pw[,-1] <- apply(memberships_pw[,-1], 2, as.numeric)
+  
+  memberships_pw$p_value <- compute_pvalues(
+    pw_membership = memberships_pw$pw_membership,
+    pw_size = memberships_pw$pw_size,
+    set_membership = memberships_pw$set_membership,
+    fv_membership = fv_results$membership,
+    universe=universe,
+    pathways_genes = pathways_genes,
+    method = method,
+    n_perm = n_perm
+  )
+  
+  memberships_pw$p_adjusted <- p.adjust(memberships_pw$p_value, method = "BH")
+  
+  return(memberships_pw)
+}
+
+
+pw_1=get_pathway_memberships(fv_tri %>% subset(set=="UP") ,pathways,method="zscore")
+pw_2=get_pathway_memberships(fv_tri %>% subset(set=="UP") ,pathways,universe=nrow(fv_tri %>% subset(set=="UP")),method="hypergeometric")
+pw_3=get_pathway_memberships(fv_tri %>% subset(set=="UP") ,pathways,method="hypergeometric_permutation")
+
+hist(pw_1$p_adjusted)
+hist(pw_2$p_adjusted)
+hist(pw_3$p_adjusted)
+
+
+```
+
+```{r}
+hist(pw_1$p_adjusted)
+hist(pw_2$p_adjusted)
+
+hist(pw_3$p_adjusted)
+
+
+```
+```{r}
+pw_2
+```
+
+
+
+```{r}
+phyper_gamma_stable <- function(X, K, N, M, n_steps = 1000) {
+  # Boundaries
+  X <- max(0, min(X, min(K,N)))
+  K <- max(K, 0)
+  N <- max(N, 0)
+  M <- max(M, 0)
+  
+  # Helper: log of generalized binomial coefficient
+  log_gchoose <- function(a, b) {
+    return(lgamma(a + 1) - lgamma(b + 1) - lgamma(a - b + 1))
+  }
+  
+  # Sequence of fractional x for cumulative probability
+  xs <- seq(X, min(K, N), length.out = n_steps)
+  
+  # Compute log-pmf for each x
+  log_pmf_vals <- log_gchoose(K, xs) +
+                  log_gchoose(M - K, N - xs) -
+                  log_gchoose(M, N)
+  
+  # Shift max for numerical stability
+  log_pmf_vals <- log_pmf_vals - max(log_pmf_vals)
+  
+  # Exponentiate and sum to approximate cumulative
+  pmf_vals <- exp(log_pmf_vals)
+  pval <- sum(pmf_vals) / sum(pmf_vals)  # normalized approximation
+  
+  # Clamp to [0,1]
+  pval <- min(max(pval, 0), 1)
+  return(pval)
+}
+
+
+M <- 3000
+X <- 40
+K <- 50
+N <- 400
+phyper_gamma_stable(X, K, N, M)
+
+```
+
+
+
+```{r }
+
+
+
+source("../Fuzzifier_tidyverse/fuzzifier.R")
+
+comparison_results=list()
+for(i in 1:length(simulation_results)){
+  
+    de.markers=de_results[[i]]
+  
+  
+    signif_genes=rownames(de.markers%>%filter(avg_log2FC>1 &p_val_adj<0.05))
+    ora <-as.data.frame( clusterProfiler::enricher(signif_genes, TERM2GENE=pathways))
+    
+    
+    fcs=unlist(de.markers$avg_log2FC)
+    names(fcs)=rownames(de.markers)
+    #fcs=fcs[de.markers$p_val_adj<0.05]
+    fcs=sort(fcs,decreasing = TRUE)
+    gsea <-as.data.frame(clusterProfiler::GSEA(fcs, TERM2GENE = pathways,verbose=FALSE,eps=0))
+    
+    
+    
+    de.markers=as.data.frame(de.markers)
+    de.markers$p_val_adj[is.na(de.markers$p_val_adj)]=1
+    de.markers[de.markers$p_val_adj>=0.05,2]=0
+    
+    de.markers$sample="test"
+    de.markers$condition=i
+    de.markers$feature=rownames(de.markers)
+
+    
+    fc_tri_params=list(c(-2,-1,0),c(-1,0,1),c(0,1,2))
+    fc_tri=generate_fuzzy_concepts(params=fc_tri_params, names = c("DOWN","NEUTRAL","UP"))
+    fv_tri=fuzzify_data(de.markers,params=fc_tri_params,type="tri",names=c("DOWN","NEUTRAL","UP"),col_value="avg_log2FC",col_features="feature",col_sample=NULL,col_condition=NULL)
+    memberships_tri=get_pathway_memberships(fv_tri %>% subset(set=="UP") ,pathways)
+    
+    fc_trap_params=list(c(-2,-1.5,-1,-0.5),c(-1,-.5,.5,1),c(.5,1,1.5,2))
+    fc_trap=generate_fuzzy_concepts(params=fc_trap_params,type="trap",names = c("DOWN","NEUTRAL","UP"))
+    fv_trap=fuzzify_data(de.markers,params=fc_trap_params,type="trap",names=c("DOWN","NEUTRAL","UP"),col_value="avg_log2FC",col_features="feature",col_sample=NULL,col_condition=NULL)
+    memberships_trap=get_pathway_memberships(fv_trap %>% subset(set=="UP") ,pathways)
+    
+    fc_crisp_params=list(c(-2,-1),c(-1,1),c(1,2))
+    fc_crisp=generate_fuzzy_concepts(params=fc_crisp_params,type="crisp",names = c("DOWN","NEUTRAL","UP"))
+    fv_crisp=fuzzify_data(de.markers,params=fc_crisp_params,type="crisp",names=c("DOWN","NEUTRAL","UP"),col_value="avg_log2FC",col_features="feature",col_sample=NULL,col_condition=NULL)
+    memberships_crisp=get_pathway_memberships(fv_crisp %>% subset(set=="UP") ,pathways)
+
+    fc_gauss_params=list(c(-2,1),c(0,1),c(2,1))
+    fc_gauss=generate_fuzzy_concepts(params=fc_gauss_params,type="gauss",names = c("DOWN","NEUTRAL","UP"))
+    fv_gauss=fuzzify_data(de.markers,params=fc_gauss_params,type="gauss",names=c("DOWN","NEUTRAL","UP"),col_value="avg_log2FC",col_features="feature",col_sample=NULL,col_condition=NULL)
+    memberships_gauss=get_pathway_memberships(fv_gauss %>% subset(set=="UP") ,pathways)
+    
+    
+    #fv_results=fv_tri %>% subset(set=="UP")
+    #fv_results$in_set=fv_results$features%in%ag
+    #print(ggplot(fv_results,aes(x=in_set,y=membership))+geom_violin())
+    
+    pws=(random_pathways[[i]])
+    
+    comparison=data.frame(run=i,
+                          term=all_pathways,
+                          clusterprofiler_ora=ora[match(all_pathways,ora$ID),"pvalue"],
+                          clusterprofiler_gsea=gsea[match(all_pathways,gsea$ID),"pvalue"],
+                          fuzzy_tri=memberships_tri[match(memberships_tri$pw_name,all_pathways) , "p_value"],
+                          fuzzy_trap=memberships_trap[match(memberships_trap$pw_name,all_pathways) , "p_value"],
+                          fuzzy_crisp=memberships_crisp[match(memberships_crisp$pw_name,all_pathways) , "p_value"],
+                          fuzzy_gauss=memberships_gauss[match(memberships_gauss$pw_name,all_pathways) , "p_value"],
+                          label=all_pathways%in%pws
+    )
+    
+    
+    comparison_results[[i]]=comparison
+  
+}
+
+library(tidymodels)
+comparison_df=do.call(rbind,comparison_results)
+longtest <- plotROC::melt_roc(comparison_df, "label", c("clusterprofiler_ora","clusterprofiler_gsea","fuzzy_tri", "fuzzy_trap","fuzzy_crisp","fuzzy_gauss"))
+    
+longtest$D=factor(longtest$D)
+gg1=longtest%>%group_by(name)%>%
+pr_curve(., D, M) %>%
+  ungroup()%>%
+  ggplot(aes(x = recall, y = precision,color=name)) +
+  geom_path() +
+  coord_equal() +
+  ylim(0,1)+
+  theme_bw()
+
+gg2=longtest%>%group_by(name)%>%
+roc_curve(., D, M) %>%
+  ungroup()%>%
+  ggplot(aes(x =1 - specificity, y = sensitivity,color=name)) +
+  geom_path() +
+  coord_equal() +
+  theme_bw()
+
+   gg1= gg1+ggtitle("PRC and ROC curve of \nthe different geneset methods")
+
+  gg <-cowplot::plot_grid(gg1, gg2, ncol = 1, align = "v", axis = "t")
+
+print(gg)
+
+  ggsave(
+    "./compare_membership_fs.pdf",
+    width = 5,
+    height = 10
+    
+  )
+```
+
+
+
+
+```{r }
+
+source("../Fuzzifier_tidyverse/fuzzifier.R")
+
+
+#--------------tri
+comparison_results=list()
+  parameters_i=c( 0.1,0.2,0.5,1,2,3,4,8)
+for(i in 1:length(simulation_results)){
+  
+    de.markers=de_results[[i]]
+  
+  
+    signif_genes=rownames(de.markers%>%filter(avg_log2FC>2 &p_val_adj<0.05))
+    em <-as.data.frame( clusterProfiler::enricher(signif_genes, TERM2GENE=pathways,pvalueCutoff=1.1,qvalueCutoff=1.1,minGSSize=0,maxGSSize=132481))
+    
+    de.markers=as.data.frame(de.markers)
+    de.markers$p_val_adj[is.na(de.markers$p_val_adj)]=1
+    de.markers[de.markers$p_val_adj>0.05,2]=0
+    
+    de.markers$sample="test"
+    de.markers$condition=i
+    de.markers$feature=rownames(de.markers)
+
+    
+    memberships_list=lapply(parameters_i,function(i){
+       fc_tri1_params=list(c(-(2*i),-(i),0),c(-(i),0,(i)),c(0,(i),(2*i)))
+       fc_tri1=generate_fuzzy_concepts(params=fc_tri1_params, names = c("DOWN","NEUTRAL","UP"))
+       fv_tri1=fuzzify_data(de.markers,params=fc_tri1_params,type="tri",names=c("DOWN","NEUTRAL","UP"),col_value="avg_log2FC",col_features="feature",col_sample=NULL,col_condition=NULL)
+       memberships_tri1=get_pathway_memberships(fv_tri1 %>% subset(set=="UP") ,pathways)
+       memberships_tri1
+    
+    })
+    
+   
+    
+      
+    pws=(random_pathways[[i]])
+    
+     pvals=as.data.frame(do.call(cbind,lapply(memberships_list,function(m){
+         m[match(m$pw_name,all_pathways) , "p_value"]
+
+    })))
+    names(pvals)=paste("i",parameters_i,sep="_")
+
+    comparison=cbind(data.frame(run=i,
+                          term=all_pathways,
+                          label=all_pathways%in%pws
+    ),pvals)
+    
+    
+    
+    comparison_results[[i]]=comparison
+  
+}
+
+library(tidymodels)
+comparison_df=do.call(rbind,comparison_results)
+longtest <- plotROC::melt_roc(comparison_df, "label", paste("i",parameters_i,sep="_"))
+    
+longtest$D=factor(longtest$D)
+gg1=longtest%>%group_by(name)%>%
+pr_curve(., D, M) %>%
+  ungroup()%>%
+  ggplot(aes(x = recall, y = precision,color=name)) +
+  geom_path() +
+  coord_equal() +
+  ylim(0,1)+
+  theme_bw()
+
+gg2=longtest%>%group_by(name)%>%
+roc_curve(., D, M) %>%
+  ungroup()%>%
+  ggplot(aes(x =1-specificity, y = sensitivity,color=name)) +
+  geom_path() +
+  coord_equal() +
+  theme_bw()
+
+   gg2t= gg2+ggtitle("Triangular")
+
+   
+   
+   
+   
+   
+   
+   
+#--------------gaussian
+comparison_results=list()
+  parameters_i=c( 0.1,0.2,0.5,1,2,3,4,8)
+for(i in 1:length(simulation_results)){
+  
+    de.markers=de_results[[i]]
+  
+  
+    signif_genes=rownames(de.markers%>%filter(avg_log2FC>2 &p_val_adj<0.05))
+    em <-as.data.frame( clusterProfiler::enricher(signif_genes, TERM2GENE=pathways,pvalueCutoff=1.1,qvalueCutoff=1.1,minGSSize=0,maxGSSize=132481))
+    
+    de.markers=as.data.frame(de.markers)
+    de.markers$p_val_adj[is.na(de.markers$p_val_adj)]=1
+    de.markers[de.markers$p_val_adj>0.05,2]=0
+    
+    de.markers$sample="test"
+    de.markers$condition=i
+    de.markers$feature=rownames(de.markers)
+
+    
+    memberships_list=lapply(parameters_i,function(i){
+    fc_gauss_params=list(c(-(2*i),i),c(0,i),c((2*i),i))
+    fc_gauss=generate_fuzzy_concepts(params=fc_gauss_params,type="gauss",names = c("DOWN","NEUTRAL","UP"))
+    fv_gauss=fuzzify_data(de.markers,params=fc_gauss_params,type="gauss",names=c("DOWN","NEUTRAL","UP"),col_value="avg_log2FC",col_features="feature",col_sample=NULL,col_condition=NULL)
+    memberships_gauss=get_pathway_memberships(fv_gauss %>% subset(set=="UP") ,pathways)
+    memberships_gauss
+    })
+    
+   
+    
+      
+    pws=(random_pathways[[i]])
+    
+     pvals=as.data.frame(do.call(cbind,lapply(memberships_list,function(m){
+         m[match(m$pw_name,all_pathways) , "p_value"]
+
+    })))
+    names(pvals)=paste("i",parameters_i,sep="_")
+
+    comparison=cbind(data.frame(run=i,
+                          term=all_pathways,
+                          label=all_pathways%in%pws
+    ),pvals)
+    
+    
+    
+    comparison_results[[i]]=comparison
+  
+}
+
+library(tidymodels)
+comparison_df=do.call(rbind,comparison_results)
+longtest <- plotROC::melt_roc(comparison_df, "label", paste("i",parameters_i,sep="_"))
+    
+longtest$D=factor(longtest$D)
+gg1=longtest%>%group_by(name)%>%
+pr_curve(., D, M) %>%
+  ungroup()%>%
+  ggplot(aes(x = recall, y = precision,color=name)) +
+  geom_path() +
+  coord_equal() +
+  ylim(0,1)+
+  theme_bw()
+
+gg2=longtest%>%group_by(name)%>%
+roc_curve(., D, M) %>%
+  ungroup()%>%
+  ggplot(aes(x =1-specificity, y = sensitivity,color=name)) +
+  geom_path() +
+  coord_equal() +
+  theme_bw()
+
+   gg2g= gg2+ggtitle("Gaussian")
+
+   
+      
+#--------------crisp
+comparison_results=list()
+  parameters_i=c( 0.1,0.2,0.5,1,2,3,4,8)
+for(i in 1:length(simulation_results)){
+  
+    de.markers=de_results[[i]]
+  
+  
+    signif_genes=rownames(de.markers%>%filter(avg_log2FC>2 &p_val_adj<0.05))
+    em <-as.data.frame( clusterProfiler::enricher(signif_genes, TERM2GENE=pathways,pvalueCutoff=1.1,qvalueCutoff=1.1,minGSSize=0,maxGSSize=132481))
+    
+    de.markers=as.data.frame(de.markers)
+    de.markers$p_val_adj[is.na(de.markers$p_val_adj)]=1
+    de.markers[de.markers$p_val_adj>0.05,2]=0
+    
+    de.markers$sample="test"
+    de.markers$condition=i
+    de.markers$feature=rownames(de.markers)
+
+    
+    memberships_list=lapply(parameters_i,function(i){
+       fc_crisp_params=list(c(-(i*2),-(i)),c(-(i),(i)),c((i),(i*2)))
+    fc_crisp=generate_fuzzy_concepts(params=fc_crisp_params,type="crisp",names = c("DOWN","NEUTRAL","UP"))
+    fv_crisp=fuzzify_data(de.markers,params=fc_crisp_params,type="crisp",names=c("DOWN","NEUTRAL","UP"),col_value="avg_log2FC",col_features="feature",col_sample=NULL,col_condition=NULL)
+    memberships_crisp=get_pathway_memberships(fv_crisp %>% subset(set=="UP") ,pathways)
+    memberships_crisp
+    })
+    
+   
+    
+      
+    pws=(random_pathways[[i]])
+    
+     pvals=as.data.frame(do.call(cbind,lapply(memberships_list,function(m){
+         m[match(m$pw_name,all_pathways) , "p_value"]
+
+    })))
+    names(pvals)=paste("i",parameters_i,sep="_")
+
+    comparison=cbind(data.frame(run=i,
+                          term=all_pathways,
+                          label=all_pathways%in%pws
+    ),pvals)
+    
+    
+    
+    comparison_results[[i]]=comparison
+  
+}
+
+library(tidymodels)
+comparison_df=do.call(rbind,comparison_results)
+longtest <- plotROC::melt_roc(comparison_df, "label", paste("i",parameters_i,sep="_"))
+    
+longtest$D=factor(longtest$D)
+gg1=longtest%>%group_by(name)%>%
+pr_curve(., D, M) %>%
+  ungroup()%>%
+  ggplot(aes(x = recall, y = precision,color=name)) +
+  geom_path() +
+  coord_equal() +
+  ylim(0,1)+
+  theme_bw()
+
+gg2=longtest%>%group_by(name)%>%
+roc_curve(., D, M) %>%
+  ungroup()%>%
+  ggplot(aes(x =1-specificity, y = sensitivity,color=name)) +
+  geom_path() +
+  coord_equal() +
+  theme_bw()
+
+   gg2c= gg2+ggtitle("Crisp")
+   
+  #--------------trap
+comparison_results=list()
+for(i in 1:length(simulation_results)){
+  parameters_i=c( 0.1,0.2,0.5,1,2,3,4,8)
+
+    de.markers=de_results[[i]]
+  
+  
+    signif_genes=rownames(de.markers%>%filter(avg_log2FC>2 &p_val_adj<0.05))
+    em <-as.data.frame( clusterProfiler::enricher(signif_genes, TERM2GENE=pathways,pvalueCutoff=1.1,qvalueCutoff=1.1,minGSSize=0,maxGSSize=132481))
+    
+    de.markers=as.data.frame(de.markers)
+    de.markers$p_val_adj[is.na(de.markers$p_val_adj)]=1
+    de.markers[de.markers$p_val_adj>0.05,2]=0
+    
+    de.markers$sample="test"
+    de.markers$condition=i
+    de.markers$feature=rownames(de.markers)
+
+    parameters_i=expand.grid(parameters_i,parameters_i)
+
+     memberships_list=apply(parameters_i,1,function(n){
+       i=n[1]
+       j=n[2]
+       #print(n)
+     fc_trap_params=list(c(-(2*i+2*j),-(2*i+j),-(i+j),-i),c(-(i+j),-i,i,(i+j)),c(i,i+j,2*i+j,2*i+2*j))
+     fc_trap=generate_fuzzy_concepts(params=fc_trap_params,type="trap",names = c("DOWN","NEUTRAL","UP"))
+        fv_trap=fuzzify_data(de.markers,params=fc_trap_params,type="trap",names=c("DOWN","NEUTRAL","UP"),col_value="avg_log2FC",col_features="feature",col_sample=NULL,col_condition=NULL)
+        memberships_trap=get_pathway_memberships(fv_trap %>% subset(set=="UP") ,pathways)
+        memberships_trap
+ 
+     })
+
+    
+   
+    
+      
+    pws=(random_pathways[[i]])
+    
+     pvals=as.data.frame(do.call(cbind,lapply(memberships_list,function(m){
+         m[match(m$pw_name,all_pathways) , "p_value"]
+
+    })))
+    parameters_i=apply(parameters_i,1,function(x)paste(unlist(x),collapse="_"))
+    names(pvals)=paste("i",parameters_i,sep="_")
+
+    comparison=cbind(data.frame(run=i,
+                          term=all_pathways,
+                          label=all_pathways%in%pws
+    ),pvals)
+    
+    
+    
+    comparison_results[[i]]=comparison
+  
+}
+
+library(tidymodels)
+comparison_df=do.call(rbind,comparison_results)
+longtest <- plotROC::melt_roc(comparison_df, "label", paste("i",parameters_i,sep="_"))
+    
+longtest$D=factor(longtest$D)
+t=longtest%>%group_by(name)%>%
+pr_curve(., D, M) 
+
+t$i=gsub(".*_(.*)_.*","\\1",t$name)
+t$j=gsub(".*_.*_(.*)","\\1",t$name)
+
+gg1=t %>%
+  ungroup()%>%
+  ggplot(aes(x = recall, y = precision,color=i,alpha=j)) +
+  geom_path() +
+  coord_equal() +
+  ylim(0,1)+
+  theme_bw()
+t=longtest%>%group_by(name)%>%
+roc_curve(., D, M)
+t$i=gsub(".*_(.*)_.*","\\1",t$name)
+t$j=gsub(".*_.*_(.*)","\\1",t$name)
+gg2= t%>%
+  ungroup()%>%
+  ggplot(aes(x =1-specificity, y = sensitivity,color=i,alpha=j)) +
+  geom_path() +
+  coord_equal() +
+  theme_bw()
+
+   gg2tt= gg2+ggtitle("Trapezoid") 
+   
+   
+   
+  
+   
+   
+   #----------------------
+   #----------------------
+   
+  gg <-cowplot::plot_grid(plotlist=list(gg2t, gg2c,gg2g,gg2tt), ncol = 2, align = "v", axis = "t")
+
+print(gg)
+
+  ggsave(
+    "./compare_parameters.pdf",
+    width = 10,
+    height = 10
+    
+  )
+
+```

@@ -1,0 +1,443 @@
+---
+title: "Fuzzifier_cutoffs"
+author: "Felix Offensperger"
+date: "2024-02-15"
+output: html_document
+---
+
+```{r Setup,include=TRUE}
+## Section
+## Goal: Setup 
+## main task: install libraries
+## main task: read in config file /args
+## main task: Read in files from config
+
+cat("\n[Setup] Step start\n")
+
+
+source("Methods_main.R")
+
+setup_packages()
+source_scripts()
+setup_class()
+
+knitr::opts_knit$set(tidy = TRUE)
+knitr::opts_knit$set(root.dir = getwd())
+
+## Run here either via cmdline or confiqfile
+
+
+
+
+
+
+## Run here either via cmdline or confiqfile
+if(length(args)==0){
+
+#if(params$args1!="signals"&params$args2!="mapping"){
+   params_used=params
+
+#params_used=list(args1="./../input_alternative/exprs.txt",args2="../input_alternative/p_data.txt",args3="../input_alternative/f_data.txt",args4="./out/felix.out",args5="data/scripts/")
+
+workdir=file.path(trimws(params_used$args5))
+
+if(!file.exists(workdir))stop(paste("DIRECTORY EXISTS",file.exists(workdir), params_used$args5))
+setwd(workdir)
+
+raw_signals=data.table(apply(fread(params_used$args1,sep="\t",header = FALSE),2,as.numeric))
+mapping_sample=fread(params_used$args2,sep="\t",header = FALSE)
+features=fread(params_used$args3,sep="\t",header = FALSE)
+
+colnames(raw_signals)=mapping_sample$V1
+raw_signals$ID=features$V1
+
+mapping_temp=plyr::ddply(mapping_sample, "V2", summarise, samples=rbind(V1), .drop=FALSE)
+colnames(mapping_temp) <-c("condition",paste0("sample",seq(ncol(mapping_temp)-1)))
+pairs=t(mapping_temp[names(mapping_temp)!="condition"])
+colnames(pairs)=unlist(mapping_temp[,"condition"])
+
+names(mapping_sample)=c("sample","condition")
+if(length(unique(mapping_sample$condition))<2)stop("Less than two conditions given")
+data_name="automatic processing"
+comparison_file=t(unique(mapping_sample[,-1]))
+
+FCS_TO_ZERO=FALSE
+ALL_COMBINATIONS=TRUE
+outputfolder="./out/"
+outfile=file.path(trimws(params_used$args4))
+
+DETAILED_PRINT=FALSE
+  
+}else{
+
+script_path=dirname(rstudioapi::getSourceEditorContext()$path)
+setwd(script_path)
+
+Sys.setenv(R_CONFIG_ACTIVE = "local")
+config_active=Sys.getenv()['R_CONFIG_ACTIVE']
+configs=config::get()
+
+
+FCS_TO_ZERO=configs$fcs_to_zero
+ALL_COMBINATIONS=configs$all_combinations
+
+inputfolder=configs$input_folder
+outputfolder=configs$output_folder
+outfile=paste0(outputfolder,"/Pvaluelike.out")
+mapping_sample=fread(paste0(inputfolder,configs$mapping_file),sep="\t",check.names=FALSE,header=FALSE,stringsAsFactors = FALSE)
+colnames(mapping_sample) <-c("condition",paste0("sample",seq(ncol(mapping_sample)-1)))
+pairs=t(mapping_sample[,-"condition"])
+colnames(pairs)=unlist(mapping_sample[,"condition"])
+
+
+mapping_sample=reshape2::melt(mapping_sample,id.vars=c("condition"))[,c(3,1)]
+names(mapping_sample)=c("sample","condition")
+
+comparison_file=read.csv2(paste0(inputfolder,configs$pairs_file),header=FALSE,sep="\t")
+raw_signals=fread(paste0(inputfolder,configs$signal_file),sep="\t",check.names=FALSE,header=TRUE,stringsAsFactors = FALSE)
+data_name=configs$name
+
+DETAILED_PRINT=FALSE
+
+
+}
+
+if(!file.exists(outputfolder))dir.create(outputfolder)
+
+
+
+color_palette27=c(brewer.pal(12, "Paired"),brewer.pal(8, "Set2"),brewer.pal(9, "Set1"),brewer.pal(8, "Dark2"))
+FC_min=-10
+FC_max=10
+
+
+
+cat("\n[Setup] Step complete")
+
+#{r Enrichment Browser filtering,include=TRUE}
+
+if(data_name=="kwks automatic processing"){ 
+library(EnrichmentBrowser)
+
+message("Reading data ...")
+eset <- readSE(params_used$args1, params_used$args2, params_used$args3)
+
+
+message("DE analysis ...")
+eset <- deAna(eset, de.method="DESeq", padj.method="BH")
+de.tbl <- rowData(eset)
+
+
+raw_signals=raw_signals[raw_signals$ID %in% de.tbl$ENTREZID]
+}
+```
+
+
+# Data assessment
+A small overview of the data is given. Please be aware of the influence shown measure can have on the
+analysis. Signal are getting transformed to log2 and rounded. These are getting assigned to fuzzy values with
+equidistant gaussian functions, either user chosen or by a defined number.
+```{r Data assessment,include=TRUE}
+## Section
+## main task: First assessment of data
+cat("\n[View data] Step start")
+
+
+raw_signals=raw_signals[order(rowMeans(remove_idfield(raw_signals),na.rm=TRUE),decreasing=TRUE),]
+
+
+control_topRows(raw_signals)
+
+plot_fc_windowmean(raw_signals)
+#Show all counts
+plot_colHistogram(raw_signals,use_log = TRUE,caption="Input signals",pseudocount=TRUE)
+if(FALSE){
+  ##use this section to exclude samples for later analysis
+    temp_raw= reshape2::melt(remove_idfield(raw_signals),id.vars=character())
+    temp_raw$value=round(log2(temp_raw$value),1)
+    ggplotly(ggplot(temp_raw %>%group_by(variable) %>% arrange(value) %>% 
+           mutate(cumulative = row_number()),aes(x=value, y=cumulative, color=variable)) +geom_line(size=0.5)+
+           theme(legend.position="none")+xlab("raw signal")+ggtitle("Complete distribution")) 
+    plot_colHistogram(raw_signals,use_log = TRUE,caption="Input signals",pseudocount=TRUE,highlight=c("42_30_r3","37_20_r4","37_10_r1","37_20_r2"))
+    
+    exclude=c()
+
+   lapply(exclude,function(x)rawsignals[,x]=NA)
+}
+
+
+cat("\n[View data] Step complete")
+
+dataset=new("Dataset", name = data_name, raw_signals = raw_signals,sample_mapping=as.data.table(mapping_sample))
+
+dataset
+```
+
+
+```{r Count transformation, include=TRUE}
+## Section
+## Goal: Transform data
+## main task: Transform data to log (round)
+cat("\n[Transform data] Step start")
+
+
+log_signals=log2(remove_idfield(dataset@raw_signals))
+log_signals[log_signals=="Inf"|log_signals=="-Inf"]=NA
+log_signals[is.na(log_signals)]=0
+log_signals=round(log_signals,2)
+#plot_colHistogram(dataset@raw_signals,caption = "Log signals per condition",pseudocount=TRUE)
+log_signals$ID=raw_signals$ID
+dataset@log_signals=log_signals
+
+```
+
+
+```{r Centralization, include=TRUE}
+## New Section
+## Goal: Centralize data
+## main task: 
+cat("\n[Transform data] Step start")
+
+
+
+normed_list=list()
+
+
+input_signals=dataset@log_signals
+input_signals[is.na(input_signals)]=0
+centroid=rowMeans(remove_idfield(input_signals))
+
+factors=plot_fc_windowmean(input_signals,centroid)# write here new version, estimate best fc to centroidial line
+factors$fc_median=factors$fc_median-min(factors$fc_median)
+print(factors)
+#median of trendline
+# use as factor for library size
+normed_signals=setDT(unlist(lapply(1:ncol(remove_idfield(input_signals)),function(x)input_signals[, ..x]+factors$fc_median[x]), recursive = FALSE),check.names = FALSE)[]
+    
+centroid=rowMeans(remove_idfield(normed_signals))
+plot_fc_windowmean(normed_signals,centroid)
+
+
+normed_signals$ID=raw_signals$ID
+
+dataset@log_signals=normed_signals
+
+```
+
+
+
+```{r test here, include=TRUE}
+
+normed_signals=as.data.frame(log_signals)
+plot_normed= reshape2::melt(normed_signals,id.vars=c("ID"))
+plot_normed=merge(plot_normed,mapping_sample,by.x="variable",by.y="sample")
+ggplot(plot_normed, aes(value,color=condition,group=variable)) + geom_density(bw=1)+
+    theme(legend.position="none")+xlab("raw signal")+ggtitle("Normed sample distributions")
+
+head(plot_normed)
+```
+
+```{r }
+highlight_gene="YML028W"
+
+ggplot(plot_normed, aes(value,color=condition,group=variable)) + geom_density(bw=1)+
+  geom_point(data=plot_normed[plot_normed$ID==highlight_gene,],aes(x=value,y=0))+
+    theme(legend.position="none")+xlab("raw signal")+ggtitle(paste("Normed sample distributions",highlight_gene))
+
+```
+
+
+```{r }
+
+
+highlight_gene="YER103W"
+
+
+plot_normed_sub=plot_normed[plot_normed$ID==highlight_gene,]
+
+ggplot(plot_normed_sub, aes(value,color=condition,group=variable)) + geom_point(aes(x=value,y=0))+
+    theme(legend.position="none" ,axis.title.y=element_blank(),
+        axis.text.y=element_blank(),
+        axis.ticks.y=element_blank())+
+  xlab("raw signal")+ggtitle(paste("Sample distributions",highlight_gene))
+
+
+ggplot(plot_normed_sub, aes(value,color=condition,group=variable)) +
+    geom_boxplot(aes(x=value,y=0.02,color=NULL,group=NULL))+
+   geom_point(aes(x=value,y=0,color=condition,group=variable))+
+    theme(legend.position="none" ,axis.title.y=element_blank(),
+        axis.text.y=element_blank(),
+        axis.ticks.y=element_blank())+
+  xlab("raw signal")+ggtitle(paste("Sample distributions",highlight_gene))
+
+ggplot(plot_normed_sub, aes(value,color=condition,group=variable)) + geom_point(aes(x=value,y=0))+
+    geom_boxplot(aes(x=value,y=0.02,group=NULL))+
+    theme(legend.position="none" ,axis.title.y=element_blank(),
+        axis.text.y=element_blank(),
+        axis.ticks.y=element_blank())+
+  xlab("raw signal")+ggtitle(paste("Sample distributions",highlight_gene))
+
+
+
+
+dist_mat <- dist(plot_normed_sub$value, method = 'euclidean')
+hclust_avg <- hclust(dist_mat, method = 'single')
+plot(hclust_avg)
+#library(ape)
+#hclust_avg_plt <- as.phylo(hclust_avg )
+#gg_color_hue <- function(n) {
+#  hues = seq(15, 375, length = n + 1)
+#  hcl(h = hues, l = 65, c = 100)[1:n]
+#}
+
+#plot_normed_sub$color=gg_color_hue(length(unique(plot_normed_sub$condition)))[match(plot_normed_sub$condition, unique(plot_normed_sub$condition))]
+#plot(hclust_avg_plt,tip.color=plot_normed_sub$color,direction = "downwards")
+factoextra::fviz_nbclust(plot_normed_sub[,"value",drop=FALSE], FUN = hcut, method = "wss")
+
+
+cut_avg <- cutree(hclust_avg, k = 3)
+
+
+
+plot_normed_sub$cluster=cut_avg
+
+ggplot(plot_normed_sub, aes(value,color=cluster,group=variable)) + geom_point(aes(x=value,y=0))+
+    theme(legend.position="none" ,axis.title.y=element_blank(),
+        axis.text.y=element_blank(),
+        axis.ticks.y=element_blank())+
+  xlab("raw signal")+ggtitle(paste("Sample distributions",highlight_gene))
+
+
+```
+
+```{r }
+hclusts=apply(log_signals,1, function(x){
+    dist_mat <- dist(na.omit(as.numeric(x)), method = 'euclidean')
+   hclust_avg <- hclust(dist_mat, method = 'single')
+   hclust_avg
+})
+  
+
+```
+
+
+```{r }
+
+
+highest=unlist(lapply(hclusts,function(x) max(x$height)))
+
+
+n <- 7
+second_highest=unlist(lapply(hclusts,function(x) sort(x$height,partial=n-1)[n-1] ))
+plot(highest, second_highest)
+
+```
+
+
+```{r }
+
+
+summ_normed=plot_normed %>% group_by(ID,condition) %>% summarise( mean=mean(value), sd=sd(value))
+
+
+
+
+ggplot(summ_normed, aes(mean,color=condition,group=condition)) + geom_density(bw=1)+
+    theme(legend.position="none")+xlab("raw signal")+ggtitle("Normed sample distributions")
+
+
+```
+```{r }
+r1="B5_42_25_0_R_1_+Msn2.4_CTCTCG-trimmed"
+r2="B4_52_25_0_R_2_+Msn2.4_CAATGC-trimmed"
+c1="B4_70_42_40_R_3_+Msn2.4_GATTGT-trimmed"
+
+
+
+dfc=data.frame(ID=normed_signals[,"ID"],rep_cut=rowMeans(normed_signals[,c(r1,r2)]),cond_cut=rowMeans(normed_signals[,c(r1,c1)]),mean_all=rowMeans(normed_signals[,mapping_sample$sample]))
+plot_dfc= reshape2::melt(dfc,id.vars=c("ID"))
+
+
+ggplot(plot_dfc, aes(value,color=variable,group=variable)) + geom_density(bw=1)+xlab("raw signal")+ggtitle(" Number cuts between rep/cond")
+
+```
+```{r }
+r1="B5_42_25_0_R_1_+Msn2.4_CTCTCG-trimmed"
+r2="B4_52_25_0_R_2_+Msn2.4_CAATGC-trimmed"
+c1="B4_70_42_40_R_3_+Msn2.4_GATTGT-trimmed"
+
+
+cuts_df=data.frame(i=numeric(),rep=numeric(),cond=numeric())
+
+intervals_rep=data.frame(t(apply(normed_signals[,c(r1,r2)],1,sort))) %>% rename(start=X1, end=X2) 
+intervals_cond=data.frame(t(apply(normed_signals[,c(r1,c1)],1,sort))) %>% rename(start=X1, end=X2) 
+
+  
+for(i in seq(min(normed_signals[,mapping_sample$sample]),max(normed_signals[,mapping_sample$sample]),0.1 )){
+#  print(i)
+#  print(nrow(cuts_df))
+  
+  cutr=(sum(data.table::between(i, intervals_rep$start+0.1, intervals_rep$end)) )
+  
+  cutc=(sum(data.table::between(i,intervals_cond$start+0.1, intervals_cond$end)) )
+  cuts_df[nrow(cuts_df)+1,]=c(i,cutr,cutc)
+  
+  }
+
+
+
+plot_cuts= reshape2::melt(cuts_df,id.vars=c("i"))
+
+ggplot(plot_cuts, aes(x=i,y=value,color=variable,group=variable)) + geom_line()+xlab("raw signal")+ggtitle(" Number features cut if cut at x between rep/cond")
+
+```
+
+
+
+```{r }
+
+cuts_df=data.frame(i=numeric(),name=character(),type=character(),cuts=numeric())
+
+for( n1 in 1:(nrow(mapping_sample)-1)){ #(nrow(mapping_sample)-1)
+  
+  for( n2 in sample((n1+1):nrow(mapping_sample),min(5,nrow(mapping_sample)-n1-1 ))){
+
+      r1=mapping_sample$sample[n1]
+      r2=mapping_sample$sample[n2]
+      
+      type= if (mapping_sample$condition[n1]==mapping_sample$condition[n2]) "rep" else "cond"
+      
+      intervals=data.frame(t(apply(normed_signals[,c(r1,r2)],1,sort))) %>% rename(start=X1, end=X2) 
+      for(i in seq(min(normed_signals[,mapping_sample$sample]),max(normed_signals[,mapping_sample$sample]),0.1 )){
+      #  print(i)
+      #  print(nrow(cuts_df))
+        
+        cuts=(sum(data.table::between(i, intervals$start+0.1, intervals$end)) )
+        
+        cuts_df[nrow(cuts_df)+1,]=list(i,paste0(r1,"_vs_",r2),type,cuts)
+        
+        }
+
+
+    }
+  }
+
+
+
+cuts_df$type=factor(cuts_df$type,levels=c("rep","cond"))
+
+ggplot(cuts_df, aes(x=i,y=cuts,color=type,group=name)) + geom_line(alpha=0.5)+
+  geom_line(data=cuts_df[cuts_df$type=="rep",])+
+  xlab("raw signal")+ggtitle(" Number features cut if cut at x between rep/cond")
+
+```
+
+
+
+
+```{r }
+
+
+
+
+```

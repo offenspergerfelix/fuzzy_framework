@@ -1,0 +1,87 @@
+---
+title: "Fuzzy Framework Example Pipeline"
+output: html_notebook
+---
+
+```{r setup}
+source("../fuzzifier.R")
+source("../pnfl.R")
+library(tidyverse)
+```
+
+## 1) Fuzzify Toy Data
+
+```{r}
+# Toy signal data (features x samples)
+set.seed(123)
+toy <- tibble(
+  features = paste0("gene_", 1:6),
+  s1 = rnorm(6, mean = 0, sd = 1),
+  s2 = rnorm(6, mean = 0.5, sd = 1),
+  s3 = rnorm(6, mean = -0.5, sd = 1)
+)
+
+toy_long <- toy %>%
+  pivot_longer(-features, names_to = "sample", values_to = "signal")
+
+fs_names <- c("LOW", "MIDLOW", "MID", "MIDHIGH", "HIGH")
+fs_params <- list(
+  c(-2, -1, 0),
+  c(-1, -0.5, 0.5),
+  c(-0.5, 0, 0.5),
+  c(0.5, 1, 1.5),
+  c(1, 1.5, 2)
+)
+
+fv_long <- fuzzify_data(
+  data_in = toy_long,
+  params = fs_params,
+  type = "tri",
+  names = fs_names,
+  col_value = "signal",
+  col_features = "features",
+  col_sample = "sample",
+  col_condition = "sample"
+)
+
+fv_wide <- transform_to_wide(fv_long)
+head(fv_wide)
+```
+
+## 2) Geneset Enrichment (Toy Example)
+
+```{r}
+# Toy genesets
+pathways <- tibble(
+  term = c("PATHWAY_A", "PATHWAY_A", "PATHWAY_B", "PATHWAY_B"),
+  gene = c("gene_1", "gene_2", "gene_3", "gene_4")
+)
+
+# Use membership in HIGH set as signal for enrichment
+fv_high <- fv_long %>% filter(set == "HIGH") %>% rename(feature = features)
+pw_scores <- get_pathway_memberships(fv_high, pathways)
+pw_scores
+```
+
+## 3) Network Scoring (Toy Example)
+
+```{r}
+# Simple network (FROM, TO, TYPE)
+network <- tibble(
+  FROM = c("gene_1", "gene_2", "gene_3"),
+  TO   = c("gene_3", "gene_4", "gene_5"),
+  TYPE = c("+", "-", "+")
+)
+
+# Build a rules directory (uses existing rule tables)
+rules_dir <- "../example_files/rules5x5/"
+
+annotated <- annotate_network(
+  network = network,
+  fv_regulator = fv_wide,
+  fv_target = fv_wide,
+  directory_rules = rules_dir
+)
+
+annotated %>% select(FROM, TO, TYPE, score) %>% head()
+```

@@ -1,0 +1,639 @@
+---
+title: "Fuzzifier"
+author: "Felix Offensperger"
+date: "09/09/2021"
+output: pdf_document
+
+params:
+  args1: signals
+  args2: mapping
+  args3: features
+  args4: outfile
+  args5: project_dir
+
+---
+# Introduction
+This tool for differential gene expression is based on empirical error distributions measured between the
+replicates of one condition. These are utilized to categorize the foldchanges between the conditions. Additional
+the error distributions are calculated via fuzzy binning of input signal, were the error for linguistic classes
+is measured (e.g. small signal usually are noisier than higher signals). Critical steps are underlined with
+visualizations and the results can be viewed interactively in a shiny app.
+Rscript -e “rmarkdown::render(‘Fuzzifier.Rmd’ ,params=list(args1=‘./../input_alternative/exprs.txt’,args2=
+‘../input_alternative/p_data.txt’ , args3= ‘../input_alternative/f_data.txt’,args4= ‘../out/felix.out’))”
+
+# Setup
+This section is used to load or install the needed libraries. I any error occurs the user action may be needed
+to get the programm running.
+
+
+# Caution
+combine_fuzzy_signals changed mean to median 
+```{r Setup,include=TRUE}
+## Section
+## Goal: Setup 
+## main task: install libraries
+## main task: read in config file /args
+## main task: Read in files from config
+
+cat("\n[Setup] Step start\n")
+
+
+source("Methods_main.R")
+
+setup_packages()
+source_scripts()
+setup_class()
+
+knitr::opts_knit$set(tidy = TRUE)
+knitr::opts_knit$set(root.dir = getwd())
+
+## Run here either via cmdline or confiqfile
+
+
+
+
+
+
+## Run here either via cmdline or confiqfile
+#if(length(args)==0){
+
+if(params$args1!="signals"&params$args2!="mapping"){
+   params_used=params
+
+#params_used=list(args1="./../input_alternative/exprs.txt",args2="../input_alternative/p_data.txt",args3="../input_alternative/f_data.txt",args4="./out/felix.out",args5="data/scripts/")
+
+workdir=file.path(trimws(params_used$args5))
+
+if(!file.exists(workdir))stop(paste("DIRECTORY EXISTS",file.exists(workdir), params_used$args5))
+setwd(workdir)
+
+raw_signals=data.table(apply(fread(params_used$args1,sep="\t",header = FALSE),2,as.numeric))
+mapping_sample=fread(params_used$args2,sep="\t",header = FALSE)
+features=fread(params_used$args3,sep="\t",header = FALSE)
+
+colnames(raw_signals)=mapping_sample$V1
+raw_signals$ID=features$V1
+
+mapping_temp=plyr::ddply(mapping_sample, "V2", summarise, samples=rbind(V1), .drop=FALSE)
+colnames(mapping_temp) <-c("condition",paste0("sample",seq(ncol(mapping_temp)-1)))
+pairs=t(mapping_temp[names(mapping_temp)!="condition"])
+colnames(pairs)=unlist(mapping_temp[,"condition"])
+
+names(mapping_sample)=c("sample","condition")
+if(length(unique(mapping_sample$condition))<2)stop("Less than two conditions given")
+data_name="automatic processing"
+comparison_file=t(unique(mapping_sample[,-1]))
+
+FCS_TO_ZERO=FALSE
+ALL_COMBINATIONS=TRUE
+outputfolder="./out/"
+outfile=file.path(trimws(params_used$args4))
+
+DETAILED_PRINT=FALSE
+  
+}else{
+
+script_path=dirname(rstudioapi::getSourceEditorContext()$path)
+setwd(script_path)
+
+Sys.setenv(R_CONFIG_ACTIVE = "foldchanges")
+islog=TRUE
+DETAILED_PRINT=TRUE
+
+config_active=Sys.getenv()['R_CONFIG_ACTIVE']
+configs=config::get()
+
+
+FCS_TO_ZERO=configs$fcs_to_zero
+ALL_COMBINATIONS=configs$all_combinations
+
+inputfolder=configs$input_folder
+outputfolder=configs$output_folder
+outfile=paste0(outputfolder,"/Pvaluelike.out")
+mapping_sample=fread(paste0(inputfolder,configs$mapping_file),sep="\t",check.names=FALSE,header=FALSE,stringsAsFactors = FALSE)
+colnames(mapping_sample) <-c("condition",paste0("sample",seq(ncol(mapping_sample)-1)))
+pairs=t(mapping_sample[,-"condition"])
+colnames(pairs)=unlist(mapping_sample[,"condition"])
+
+
+mapping_sample=reshape2::melt(mapping_sample,id.vars=c("condition"))[,c(3,1)]
+names(mapping_sample)=c("sample","condition")
+comparison_file=read.csv2(paste0(inputfolder,configs$pairs_file),header=FALSE ,sep="\t")
+
+raw_signals=fread(paste0(inputfolder,configs$signal_file),sep="\t",check.names=FALSE,header=TRUE,stringsAsFactors = FALSE)
+data_name=configs$name
+
+
+
+}
+
+if(!file.exists(outputfolder))dir.create(outputfolder)
+
+
+
+color_palette27=c(brewer.pal(12, "Paired"),brewer.pal(8, "Set2"),brewer.pal(9, "Set1"),brewer.pal(8, "Dark2"))
+FC_min=-10
+FC_max=10
+
+
+
+cat("\n[Setup] Step complete")
+
+#{r Enrichment Browser filtering,include=TRUE}
+
+if(data_name=="automatic processing"){ 
+library(EnrichmentBrowser)
+
+message("Reading data ...")
+eset <- readSE(params_used$args1, params_used$args2, params_used$args3)
+
+
+message("DE analysis ...")
+eset <- deAna(eset, de.method="DESeq", padj.method="BH")
+de.tbl <- rowData(eset)
+
+
+raw_signals=raw_signals[raw_signals$ID %in% de.tbl$ENTREZID]
+}
+```
+
+
+# Data assessment
+A small overview of the data is given. Please be aware of the influence shown measure can have on the
+analysis. Signal are getting transformed to log2 and rounded. These are getting assigned to fuzzy values with
+equidistant gaussian functions, either user chosen or by a defined number.
+```{r Data assessment,include=TRUE}
+## Section
+## main task: First assessment of data
+cat("\n[View data] Step start")
+
+
+raw_signals=raw_signals[order(rowMeans(remove_idfield(raw_signals),na.rm=TRUE),decreasing=TRUE),]
+
+
+control_topRows(raw_signals)
+
+
+plot_fc_windowmean(raw_signals)
+#Show all counts
+plot_colHistogram(raw_signals,use_log = TRUE,caption="Input signals",pseudocount=TRUE)
+if(FALSE){
+  ##use this section to exclude samples for later analysis
+    temp_raw= reshape2::melt(remove_idfield(raw_signals),id.vars=character())
+    temp_raw$value=round(log2(temp_raw$value),1)
+    ggplotly(ggplot(temp_raw %>%group_by(variable) %>% arrange(value) %>% 
+           mutate(cumulative = row_number()),aes(x=value, y=cumulative, color=variable)) +geom_line(size=0.5)+
+           theme(legend.position="none")+xlab("raw signal")+ggtitle("Complete distribution")) 
+    plot_colHistogram(raw_signals,use_log = TRUE,caption="Input signals",pseudocount=TRUE,highlight=c("42_30_r3","37_20_r4","37_10_r1","37_20_r2"))
+    
+    exclude=c()
+
+   lapply(exclude,function(x)rawsignals[,x]=NA)
+}
+
+
+cat("\n[View data] Step complete")
+
+dataset=new("Dataset", name = data_name, raw_signals = raw_signals,sample_mapping=as.data.table(mapping_sample))
+
+dataset
+```
+
+
+
+```{r Count transformation, include=TRUE}
+## Section
+## Goal: Transform data
+## main task: Transform data to log (round)
+cat("\n[Transform data] Step start")
+
+if(islog){
+  dataset@log_signals=dataset@raw_signals
+
+  log_signals=dataset@raw_signals
+}else{
+  log_signals=log2(remove_idfield(dataset@raw_signals))
+  log_signals[log_signals=="Inf"|log_signals=="-Inf"]=NA
+  log_signals[is.na(log_signals)]=0
+  log_signals=round(log_signals,2)
+  #plot_colHistogram(dataset@raw_signals,caption = "Log signals per condition",pseudocount=TRUE)
+  log_signals$ID=raw_signals$ID
+  dataset@log_signals=log_signals
+}
+
+
+```
+
+
+```{r Centralization, include=TRUE}
+## New Section
+## Goal: Centralize data
+## main task: 
+cat("\n[Transform data] Step start")
+
+if(!islog){
+
+normed_list=list()
+
+
+input_signals=dataset@log_signals
+input_signals[is.na(input_signals)]=0
+centroid=rowMeans(remove_idfield(input_signals))
+
+factors=plot_fc_windowmean(input_signals,centroid)# write here new version, estimate best fc to centroidial line
+
+#ggsave("figures/de_method/before_normalization.pdf")
+
+
+factors$fc_median=factors$fc_median-min(factors$fc_median)
+print(factors)
+#median of trendline
+# use as factor for library size
+normed_signals=setDT(unlist(lapply(1:ncol(remove_idfield(input_signals)),function(x)input_signals[, ..x]+factors$fc_median[x]), recursive = FALSE),check.names = FALSE)[]
+    
+centroid=rowMeans(remove_idfield(normed_signals))
+plot_fc_windowmean(normed_signals,centroid)
+
+#ggsave("figures/de_method/after_normalization.pdf")
+
+normed_signals$ID=raw_signals$ID
+
+dataset@log_signals=normed_signals
+}
+
+```
+
+
+```{r Fuzzy concept, include=TRUE}
+
+## TODO: method to assign centers / individual centers / etc.
+
+if(data_name=="automatic processing"){
+centers=seq(min(remove_idfield(log_signals)),max(remove_idfield(log_signals)),length.out=10)
+}else{
+    if(file.exists(paste0(configs$output_folder,"/",configs$fuzzy_centers))){
+        message("Centers found in file")
+      centers=unlist(fread(paste0(configs$output_folder,"/",configs$fuzzy_centers)))
+                 print(paste0("You have chosen: ",paste(centers,collapse=",")))
+    
+    }else{
+      message("Please choose centers")
+      centers=c()
+      
+     shinyApp(
+    
+        ui = fluidPage(
+          inputPanel(
+            textInput("centers", "Please enter centers (space seperated)",value=""),
+            actionButton("enter", "submit (app will close)")
+            )
+        ),
+    
+        server = function(input, output) {
+          
+             observeEvent(input$enter, {     
+      
+               print(paste0("You have chosen: ", input$centers))
+              centers<<-as.numeric(unlist(strsplit(input$centers," ")))
+              stopApp()
+      
+              })
+          }
+      
+      )
+    
+    
+    }
+
+}
+```
+
+
+```{r Fuzzify data, include=TRUE}
+
+if(data_name!="automatic processing")fwrite(list(centers), file = paste0(outputfolder,"/",configs$fuzzy_centers))
+
+## Section
+## Goal: Fuzzify log signals
+## main task: Assign genes to fuzzy classes
+#c(0,3.75,7.5,11.25,15)
+#fuzzified=equally_fuzzify(dataset@log_signals,unlist(dataset@raw_signals[,"id"]),n_fuzzysets = 5,use_rank = FALSE,centers=c(0,3.33,6.66,10,13.33),"fuzzified Signals")
+
+fuzzified=equally_fuzzify(dataset@log_signals,unlist(dataset@raw_signals[,"ID"],use.names = FALSE),n_fuzzysets = length(centers),centers=centers,use_rank = FALSE,"fuzzified Signals")
+
+fuzzy_signals_single=slot(fuzzified,"fuzzy_values")
+
+##Test
+defuzzified_signals=as.data.frame(do.call(cbind,height_defuzzify_list(fuzzy_signals_single)))
+#plot_colHistogram(defuzzified_signals,caption="Height defuzzified signals",discrete=FALSE)
+##
+
+fuzzy_signals_summarised=combine_fuzzy_signals(fuzzy_signals_single,interval=slot(fuzzified,"interval"),fuzzy_concept=slot(fuzzified,"fuzzy_concept"),defuzzify = TRUE)
+main_membership_combined=get_mainmembership_dt(fuzzy_signals_summarised$median)
+
+if(data_name!="automatic processing") write.table(data.frame(id=dataset@raw_signals$ID,main_membership= main_membership_combined),paste0(outputfolder,"/general_signal_mainmembership.tsv"),row.names = FALSE,col.names = TRUE,quote = FALSE,sep="\t")
+            
+barplot(colSums(remove_idfield(fuzzy_signals_summarised$mean)),main="Masses of membership per fuzzy set")
+
+barplot(table(as.character(main_membership_combined)),main="Number of features with main membership per fuzzy set")
+
+dataset@fuzzyObject=fuzzified
+
+
+cat("\n[Transform data] Step complete")
+
+```
+
+
+# Background estimation
+In this chapter, the foldchanges are calculated between the samples. These are assigned to bins standing for
+each fuzzy class by its fuzzy membership to its class. Class dependent measures are calculated as weight,
+weighted mean and weighted sd. Building the basis for 3d fuzzy membership functions to assign these
+foldchanges to linguistic effect classes. Single steps may run slow.. this needs to be further approved
+
+```{r Replicate background, include=TRUE,warning = FALSE}
+## Section
+## Goal: Intra condition foldchanges 
+## main task: calculate backgrounds as basis for later estimations
+
+intra_Backgroud_objects=list()
+for(i in 1:length(unique(mapping_sample$condition))){
+    condition=as.character(unique(mapping_sample$condition)[i])
+   #old anchor=anchors$sample[i]
+    sub_samples=mapping_sample$sample[mapping_sample$condition==condition]
+
+    intra_Backgroud_objects[[condition]]=calc_comparison_background(dataset=dataset,objectName=condition,c1=1,c2=2,sub_samples=sub_samples,comparisons="",caption=paste("Binned Foldchanges Intra",condition),all_combinations=TRUE)
+
+  }
+
+dataset@intraObjects=intra_Backgroud_objects
+
+
+
+cat("\n[Transform data] Intra foldchanges complete")
+
+```
+
+
+```{r Condition background, include=TRUE,warning = FALSE}
+## Section
+## Goal: Inter condition foldchanges
+## main task: calculate backgrounds as basis for later estimations
+
+inter_Backgroud_objects=list()
+for(c in 1:nrow(comparison_file)){
+  c1=as.character(comparison_file[c,1])
+  c2=as.character(comparison_file[c,2])
+  if(!(c1%in%mapping_sample$condition & c1 %in% mapping_sample$condition))message("ERROR condition not found in sample mapping")
+  sub_samples=mapping_sample$sample[mapping_sample$condition==c1|mapping_sample$condition==c2]
+  comps=t(data.frame(pairs[,c1],pairs[,c2]))
+  rownames(comps)=c(c1,c2)
+  inter_Backgroud_objects[[paste0(c1,"_VS_",c2)]]=calc_comparison_background(dataset,paste0(c1,"_VS_",c2),c1,c2,sub_samples,comps,caption=paste("Binned Foldchanges Inter",c1,"vs",c2),all_combinations=ALL_COMBINATIONS)
+    
+}
+
+cat("\n[Transform data] Inter foldchanges complete")
+dataset@interObjects=inter_Backgroud_objects
+
+
+```
+
+
+```{r DO NOT RUN, eval = FALSE, include=FALSE}  
+# NEW chapter FC assessment
+
+result_list=list()
+metrices_list=list()
+
+
+ 
+
+
+for(c in 1:nrow(comparison_file)){
+  start_time <- Sys.time()
+
+  c1=as.character(comparison_file[c,1])
+  c2=as.character(comparison_file[c,2])
+  
+  
+   bc1= get_signaldependent_fuzzy_values_new(dataset@intraObjects[[c1]]@foldchanges,dataset@intraObjects[[c1]]@backgroundObjects,offset=FALSE,doplots=FALSE)
+   bc2= get_signaldependent_fuzzy_values_new(dataset@intraObjects[[c2]]@foldchanges,dataset@intraObjects[[c2]]@backgroundObjects,offset=FALSE,doplots=FALSE)
+
+  bci= get_signaldependent_fuzzy_values_new(dataset@interObjects[[paste0(c1,"_VS_",c2)]]@foldchanges,dataset@interObjects[[paste0(c1,"_VS_",c2)]]@backgroundObjects,offset=TRUE,doplots=FALSE)
+
+  
+  # bci1= get_signaldependent_fuzzy_values_new(dataset@interObjects[[paste0(c1,"_VS_",c2)]]@foldchanges,dataset@intraObjects[[c1]]@backgroundObjects,offset=TRUE,doplots=FALSE) 
+#   bci2= get_signaldependent_fuzzy_values_new(dataset@interObjects[[paste0(c1,"_VS_",c2)]]@foldchanges,dataset@intraObjects[[c2]]@backgroundObjects,offset=TRUE,doplots=FALSE)
+ 
+  end_time <- Sys.time()
+  print(paste("[Loop result calculation]", end_time - start_time))
+
+}
+
+#test=dataset@intraObjects[[1]]@backgroundObjects
+#names(test$
+
+
+```
+
+
+```{r Result assessment, include=TRUE}  
+# OLD chapter FC assessment
+
+
+result_list=list()
+metrices_list=list()
+for(c in 1:nrow(comparison_file)){
+  start_time <- Sys.time()
+
+  c1=as.character(comparison_file[c,1])
+  c2=as.character(comparison_file[c,2])
+  signaldependent_fv=get_all_signaldependent_fuzzy_values(dataset,c1,c2,paste0(c1,"_VS_",c2))
+  result_list[[paste0(c1,"_VS_",c2)]]=signaldependent_fv$summary
+  metrices_list[[paste0(c1,"_VS_",c2)]]=signaldependent_fv$object
+  dataset@metrices=metrices_list
+
+  plot_overview_background(dataset,c1,c2)
+  dataset@result=result_list
+ # plot_result_table(dataset,c1,c2)
+  plot_result_table_newcolor(dataset@result[[paste0(c1,"_VS_",c2)]])
+  end_time <- Sys.time()
+  print(paste("[Loop result calculation]", end_time - start_time))
+
+}
+
+
+
+
+
+```
+
+
+
+```{r Save results, include=TRUE}
+if(DETAILED_PRINT==TRUE)saveRDS(dataset, file = paste0(outputfolder,"dataset.rds"))
+
+for(c in 1:nrow(comparison_file)){
+
+c1=as.character(comparison_file[c,1])
+c2=as.character(comparison_file[c,2])
+
+if(DETAILED_PRINT==TRUE)write.table(dataset@result[[paste0(c1,"_VS_",c2)]],paste0(outputfolder,"/",c1,"_VS_",c2,"_table.out"),sep="\t",quote=FALSE,row.names=FALSE,col.names=TRUE)
+
+
+result=base::merge(data.frame(ID=dataset@raw_signals$ID,signal_membership=main_membership_combined),dataset@result[[paste0(c1,"_VS_",c2)]],by="ID",all=TRUE)
+
+result_out=data.frame(GENE.ID=result$ID,log2FC=result$FC_mean,ADJ.PVAL=1)
+
+con_c1=result$C1_main_membership
+con_c2=result$C2_main_membership
+print(table(con_c1,con_c2))
+consistency=(pmin(con_c1,con_c2))
+
+effect_cond=result$INTER_main_membership
+effect_rep=result$ICROSS_main_membership
+table(consistency,effect_rep)
+
+
+key_value = list('1' = 'non-consistent',
+                 '2' = 'questionable',
+                 '3' = 'consistent',
+                 '4' = 'questionable',
+                 '5' = 'non-consistent')
+
+result$consistency=unlist(lapply(consistency, FUN = function(x){key_value[[x]]}))
+key_value = list('1' = 'strong down',
+                 '2' = 'down',
+                 '3' = 'neutral',
+                 '4' = 'up',
+                 '5' = 'strong up')
+result$effect_rep=unlist(lapply(effect_rep, FUN = function(x){key_value[[x]]}))
+result$effect_cond=unlist(lapply(effect_cond, FUN = function(x){key_value[[x]]}))
+
+range01 <- function(x){(x-min(x))/(max(x)-min(x))}
+
+absfc=abs(result_out$log2FC)
+absfc[is.na(absfc)]=0
+result$FC01=range01(absfc)
+
+set_pval=function(bool,num){
+  
+ result_out$ADJ.PVAL[bool]<<- num - result$FC01[bool]*num
+}
+
+set_pval(result$consistency =="consistent" & result$effect_rep %in% c("strong up", "strong down"), 0.001)
+set_pval(result$consistency =="consistent"  & result$effect_rep %in% c("up", "down"), 0.2)
+set_pval(result$consistency =="consistent"  & result$effect_rep %in% c("neutral"), 0.5)
+
+set_pval(result$consistency =="questionable"  & result$effect_rep %in% c("strong up", "strong down"), 0.1)
+set_pval(result$consistency =="questionable"  & result$effect_rep %in% c("up", "down"), 0.2)
+set_pval(result$consistency =="questionable"  & result$effect_rep %in% c("neutral"), 0.7)
+
+set_pval(result$consistency =="non-consistent"  & result$effect_rep %in% c("strong up", "strong down"), 0.1)
+set_pval(result$consistency =="non-consistent"  & result$effect_rep %in% c("up", "down"), 0.6)
+set_pval(result$consistency =="non-consistent"  & result$effect_rep %in% c("neutral"), 0.99)
+
+
+if(DETAILED_PRINT==TRUE) write.table(result,paste0(outputfolder,"/Detailed_",c1,"_VS_",c2,"_table.out"),sep="\t",quote=FALSE,row.names=FALSE,col.names=TRUE)
+#setwd(workdir)
+write.table(result_out, outfile,sep="\t",quote=FALSE,row.names=FALSE,col.names=TRUE)
+}
+```
+
+
+
+```{r interactive results, include=FALSE, eval = FALSE}
+plot_fcs=function(feature){
+
+df=slot(dataset@metrices[["0_VS_1"]],"foldchanges_c1")
+df[df$ID==feature,]
+dataframe=rbind(dataframe,data.frame(From="C1",Value=df[df$ID==feature,]$FC))
+
+df=slot(dataset@metrices[["0_VS_1"]],"foldchanges_c2")
+df[df$ID==feature,]
+dataframe=rbind(dataframe,data.frame(From="C2",Value=df[df$ID==feature,]$FC))
+
+df=slot(dataset@metrices[["0_VS_1"]],"foldchanges_ci")
+df[df$ID==feature,]
+dataframe=rbind(dataframe,data.frame(From="INTER",Value=df[df$ID==feature,]$FC))
+
+
+print(ggplot(dataframe, aes(x=Value, fill=From))  + geom_density(adjust=0.5,alpha=0.5))
+}
+
+setwd(workdir)
+if(!exists("dataset"))dataset=readRDS(file = paste0(outputfolder,"/dataset.rds"))
+
+c=1
+c1=as.character(comparison_file[c,1])
+c2=as.character(comparison_file[c,2])
+display=base::merge(data.frame(ID=dataset@raw_signals$ID,main_membership=main_membership_combined),dataset@result[[paste0(c1,"_VS_",c2)]],by="ID",all=TRUE)
+#display=merged
+#names(display)[1]="ID"
+#display=dataset@result[[paste0(c1,"_VS_",c2)]]
+
+shinyApp(
+
+  ui = fluidPage(
+    actionButton("enter", "close app"),
+    DT::dataTableOutput("table"),
+    plotOutput("result_table"),
+    plotOutput("ggpairs_raw"),
+    plotOutput("ggpairs"),
+    plotOutput("fc_dist"),
+    plotOutput("overviewPlot")
+
+  ),
+
+  server = function(input, output,server) {
+        output$result_table=NULL
+        output$ggpairs_raw=NULL
+        output$ggpairs=NULL
+        output$fc_dist=NULL
+        output$overviewPlot=NULL
+
+    output$table <-  DT::renderDT({display %>%  mutate_if(is.numeric, round, 2)},filter = 'bottom',escape = FALSE,
+                      selection = 'single')
+    observeEvent(input$enter, { 
+          stopApp()
+  
+          })
+    observeEvent(input$table_rows_selected, {
+      selected=(input$table_rows_selected)
+      selected_feature=display$ID[selected]
+      print(paste("Looking at feature:",selected_feature))
+      output$result_table<-renderPlot({plot_result_table_newcolor(display[display$ID==selected_feature,])})
+      
+      output$ggpairs_raw<-renderPlot({plot_ggpairs(dataset,c1,c2,selected_feature,title=TRUE,log=FALSE)})
+
+      output$ggpairs<-renderPlot({plot_ggpairs(dataset,c1,c2,selected_feature,title=TRUE,log=TRUE)})
+      #output$ggpairs_log<-renderPlot({plot_ggpairs(dataset,c1,c2,selected_feature,title=FALSE,log=TRUE)})
+      output$fc_dist<-renderPlot({plot_fcs(selected_feature)})
+      output$overviewPlot<<-renderPlot({plot_overview_background(dataset,c1,c2,featurename=selected_feature,detailed=FALSE)})
+    })
+    
+
+     # DT::datatable({dataset@result[[paste0(c1,"_VS_",c2)]]  %>%  mutate_if(is.numeric, round, 3) },filter = 'top',selection = 'single',escape = FALSE)
+  }
+)
+
+#result <- display(dataset@result[[paste0(c1,"_VS_",c2)]])
+#result
+#ENSG00000248593
+```
+
+```{r static results, include=FALSE, eval = FALSE}
+
+featurename=display$ID[1] #"ENSMUSG00000045975"
+print(display[display$ID==featurename,])
+
+print(paste0(c1,"_VS_",c2))
+plot_ggpairs(dataset,c1,c2,featurename,title=FALSE,log=FALSE)
+#plot_all_background(dataset,c1,c2,featurename)
+plot_overview_background(dataset,c1,c2,featurename)
+plot_result_table(dataset,c1,c2)
+
+```
+
+
+

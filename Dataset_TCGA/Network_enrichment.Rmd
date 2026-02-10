@@ -1,0 +1,209 @@
+---
+title: "Untitled"
+author: "Felix Offensperger"
+date: "2024-07-30"
+output: html_document
+---
+
+```{r }
+library(EnrichmentBrowser)
+library(tidyverse)
+hsa.grn <- compileGRN(org="hsa", db="kegg")
+
+hsa.gs <-getGenesets ("hsa", db = "kegg")
+
+```
+
+
+```{r }
+gs_grns=lapply(names(hsa.gs),function(name_gs){
+  gs=hsa.gs[[name_gs]]
+  edges=as.data.frame(hsa.grn)%>%filter(TO %in% gs)
+  if(nrow(edges)>0)edges$geneset=name_gs
+  edges
+})
+
+geneset_grns=do.call(rbind,gs_grns)
+
+```
+
+
+
+
+```{r }
+#example_geneset=hsa.gs[[1]]
+#example_geneset_network=as.data.frame(hsa.grn)%>%filter(TO %in% example_geneset)
+
+```
+
+
+
+
+```{r }
+source("../tidyverse_fuzzifier/fuzzifier.R")
+
+rna=readr::read_tsv("data/RNA.tsv")
+mapping_rna= readr::read_tsv("data/RNA_metadata.tsv")
+mapping_rna=mapping_rna%>%filter(sample_type%in%c("Primary Tumor","Solid Tissue Normal"))
+
+table(mapping_rna$project,mapping_rna$sample_type)
+
+rna=rna%>%dplyr::select(c("id",mapping_rna$cases))
+
+
+build_longlog2zscores=function(df){
+  df_long=df %>% pivot_longer(!id, names_to = "sample", values_to = "count")
+  df_long$count=log2(df_long$count+1)
+  df_long <- df_long %>% 
+    group_by(id) %>% 
+    mutate(z_score = scale(count)) %>%
+    ungroup()
+  df_long$z_score=as.numeric(unlist(df_long$z_score))
+  
+  return(df_long)
+}
+
+
+#library(org.Hs.eg.db)
+#hs <- org.Hs.eg.db
+#entrez=select(hs, 
+#       keys =rna$id,
+#       columns = c("ENTREZID", "SYMBOL"),
+#       keytype = "SYMBOL")
+
+
+
+#mart <- biomaRt::useMart (biomart = "ensembl", dataset = "hsapiens_gene_ensembl")
+#mapping <- na.omit (biomaRt::getBM (attributes = c("hgnc_symbol", "gene_biotype", "entrezgene_id"), mart = mart))
+library(org.Hs.eg.db)
+rna$id=AnnotationDbi::mapIds(org.Hs.eg.db, keys = rna$id,        column = "ENTREZID", keytype = "SYMBOL")
+#rna$id=entrez$ENTREZID
+rna_filtered=rna%>%filter(id %in% unique( union(geneset_grns$FROM,geneset_grns$TO)))
+#rna_long=build_longlog2zscores(rna)
+
+geneset_grns=geneset_grns[geneset_grns$FROM%in%rna_filtered$id &geneset_grns$TO%in%rna_filtered$id,]
+rna_long=build_longlog2zscores(rna_filtered)
+
+fc_tri_params=list(c(-1,-.5,0),c(-.5,0,.5),c(0,.5,1))
+fc_tri=generate_fuzzy_concepts(params=fc_tri_params ,interval=seq(-1,1,by=0.1), names = c("LOW","MEDIUM","HIGH"))
+fv_tri=fuzzify_data(rna_long,params=fc_tri_params,type="tri",names=c("LOW","MEDIUM","HIGH"),col_value="z_score",col_features="id",col_sample="sample",col_condition=NULL)
+
+fuzzy_values=transform_to_wide(fv_tri)
+
+```
+
+
+```{r }
+
+fuzzy_values_mapped=merge(fuzzy_values,mapping_rna[,c("cases","Tumor","sample_type")],by.x="sample",by.y="cases")
+
+fuzzy_values_mapped$condition=paste(fuzzy_values_mapped$Tumor,fuzzy_values_mapped$sample_type)
+fuzzy_values_mapped$Tumor=NULL
+fuzzy_values_mapped$sample_type=NULL
+
+```
+
+
+
+```{r}
+fuzzy_values_condition=fuzzy_values_mapped%>%group_by(condition,features)%>%  summarise(across(where(is.numeric), ~ mean(.x, na.rm = TRUE)))
+```
+
+```{r start here enrichment method }
+cond="BRCA Solid Tissue Normal"
+
+fuzzy_values_cond=fuzzy_values_condition%>%filter(condition==cond)
+classes=names(fuzzy_values_cond)
+classes=classes[!classes%in%c("condition","features")]
+detailed_edges=merge(geneset_grns,fuzzy_values_cond,by.x="TO",by.y="features",all.x=TRUE)
+
+detailed_edges=merge(detailed_edges,fuzzy_values_cond,by.x="FROM",by.y="features",all.x=TRUE, suffixes = c(".TO",".FROM"))
+
+edge_fv=t(as.data.frame(apply(detailed_edges,MARGIN = 1,function(x){
+
+  as.numeric(x[paste(classes,"FROM",sep=".")]) %*% t(as.numeric(x[paste(classes,"TO",sep=".")]))
+  
+})))
+
+
+
+colnames(edge_fv)=apply(expand.grid(classes,classes),1,function(x)paste(x,collapse="-"))
+
+
+detailed_edges=cbind(detailed_edges,edge_fv)
+
+
+
+detailed_edges$score=0
+
+
+detailed_edges$score[detailed_edges$TYPE=="+"]=detailed_edges$`HIGH-HIGH`[detailed_edges$TYPE=="+"]+detailed_edges$`LOW-LOW`[detailed_edges$TYPE=="+"]
+detailed_edges$score[detailed_edges$TYPE=="-"]=detailed_edges$`HIGH-LOW`[detailed_edges$TYPE=="-"]+detailed_edges$`LOW-HIGH`[detailed_edges$TYPE=="-"]
+
+
+
+summarised_edges=detailed_edges%>%group_by(geneset)%>%summarise(edgescore_geneset=mean(score,na.rm=TRUE),n_edges=n())
+
+compute_pvalues=function(pw_freq){
+  pw_freq[is.na(pw_freq)]=0
+  pw_zscore=rep(0,length(pw_freq))
+  pw_zscore[pw_freq!=0]=(pw_freq[pw_freq!=0]-mean(pw_freq[pw_freq!=0]))/sd(pw_freq[pw_freq!=0])
+  
+  
+  cdf=ecdf(abs(pw_zscore))
+  pval=unlist(lapply(pw_zscore,function(x)1-cdf(x)))
+  pval[pw_zscore<0]=1
+  return(pval)
+}
+summarised_edges$p_value=compute_pvalues(summarised_edges$edgescore_geneset)
+summarised_edges$p_adjusted=p.adjust(summarised_edges$p_value, method="BH")
+
+summarised_edges%>%arrange(p_value)
+
+```
+
+
+
+```{r}
+
+hist(summarised_edges$edgescore_geneset)
+summarised_edges%>%arrange(-edgescore_geneset)
+
+```
+
+
+
+```{r }
+library("igraph") 
+pw_edges=detailed_edges%>%filter(geneset=="hsa00760_Nicotinate_and_nicotinamide_metabolism")
+fuzzy_values_cond$condition=NULL
+
+fuzzy_values_net=fuzzy_values_cond[fuzzy_values_cond$features%in%pw_edges$FROM |fuzzy_values_cond$features%in%pw_edges$TO ,]
+net=graph_from_data_frame(d=pw_edges,v=fuzzy_values_net)
+
+E(net)$width <- E(net)$score *5
+
+
+palf <- colorRampPalette(c("darkblue", "grey","darkred"))
+colors=palf(100)
+
+
+df=data.frame(V(net)$LOW,V(net)$MEDIUM,V(net)$HIGH)
+
+df$score=round(df$V.net..LOW*0+df$V.net..MEDIUM*(length(colors)/2)+df$V.net..HIGH*(length(colors)))
+V(net)$color=colors[df$score]
+
+plot(net,  
+     edge.color=ifelse(E(net)$TYPE == "+", "red", "blue"),
+     edge.label = E(net)$TYPE,
+          vertex.label.dist = 0.5,
+layout=layout.fruchterman.reingold,
+     vertex.frame.color="#ffffff",
+     edge.arrow.size=.5,
+     vertex.label.dist = 3.5,
+     vertex.size = 10 ) 
+
+```
+
+
+

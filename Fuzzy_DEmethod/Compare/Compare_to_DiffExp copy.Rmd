@@ -1,0 +1,284 @@
+---
+title: "Compare results"
+output:
+  pdf_document: default
+date: "2022-11-17"
+
+---
+
+```{r }
+knitr::opts_chunk$set(fig.width=16, fig.height=9) 
+
+
+felix=read.csv2("./V02/out/0_VS_1_table.out",sep="\t")
+felix[,-1]=apply(felix[,-1],2,as.numeric)
+
+
+deseq=read.csv2("./input_alternative/DESeq.out",sep="\t")
+deseq[,-1]=apply(deseq[,-1],2,as.numeric)
+deseq$signif=deseq$ADJ.PVAL<0.05# & abs(deseq$log2FC)>1
+names(deseq)[c(2:4)]=paste0("deseq_",names(deseq)[c(2:4)])
+
+edger=read.csv2("./input_alternative/edgeR.out",sep="\t")
+edger[,-1]=apply(edger[,-1],2,as.numeric)
+edger$signif=edger$ADJ.PVAL<0.05# & abs(edger$log2FC)>1
+names(edger)[c(2:4)]=paste0("edger_",names(edger)[c(2:4)])
+
+merged=merge(deseq,edger,by="GENE.ID" ,all=TRUE)
+merged=merge(merged,felix,by.x="GENE.ID",by.y="ID",all=TRUE)
+
+
+trues=read.csv2("./input_alternative/trues.txt",sep="\t",header=FALSE)
+merged$is.TRUE=FALSE
+merged$is.TRUE=merged$GENE.ID %in% trues$V1
+
+head(merged)
+```
+```{r,fig.width=16}
+
+get_consistency_classes=function(cnames){
+threshold=0.05
+sub_table=felix[,cnames]
+
+sub_table[cnames[2]]=rowMeans(sub_table[,cnames[c(2,4)]])
+sub_table[cnames[1]]=rowMeans(sub_table[,cnames[c(1,5)]])
+sub_table=felix[,cnames[1:3]]
+sub_pattern=apply(sub_table,2,function(x)x>median(x))
+pattern_class=as.data.frame(sub_pattern) %>% dplyr::distinct()
+
+pattern_class$cat=c("Not Consistent","Not Consistent","Questionable","Consistent","Questionable","Not Consistent","Not Consistent")
+
+combinations<- expand.grid(lapply(seq(3), function(x) c(TRUE,FALSE)),stringsAsFactors=FALSE)
+names(combinations)=cnames[1:3]
+combinations$cat=c("Not Consistent","Questionable","Not Consistent","Consistent","Not Consistent","Questionable","Not Consistent","Not Consistent")
+combinations$num=c(1,2,1,3,1,2,1,1)
+
+classes=merge(sub_pattern,combinations,by=cnames[1:3])
+
+return(classes$num)
+
+}
+
+
+
+
+get_effect_classes=function(cnames){
+
+sub_table=(felix[,cnames])
+threshold=0.01
+
+cat=rep(3,nrow(sub_table))
+
+cat[ unlist(lapply(1:nrow(sub_table),function(x) all(sub_table[x,cnames[2]] - sub_table[x,cnames[3:5]] > threshold))) ]=2
+
+cat[ unlist(lapply(1:nrow(sub_table),function(x) all(sub_table[x,cnames[1]] - sub_table[x,cnames[2:5]] > threshold))) ]=1
+cat[ unlist(lapply(1:nrow(sub_table),function(x) all(sub_table[x,cnames[4]] - sub_table[x,cnames[1:3]] > threshold))) ]=4
+
+cat[ unlist(lapply(1:nrow(sub_table),function(x) all(sub_table[x,cnames[5]] - sub_table[x,cnames[1:4]] > threshold))) ]=5
+
+
+#cat[ sub_table[cnames[2]]-sub_table[cnames[3]] > threshold]=2
+#cat[ (sub_table[cnames[1]]-sub_table[cnames[2]]>threshold) & (sub_table[cnames[1]]-sub_table[cnames[3]] > threshold) ]=1
+
+#cat[ sub_table[cnames[4]]-sub_table[cnames[3]] > threshold]=4
+#cat[ (sub_table[cnames[5]]-sub_table[cnames[2]]>threshold) & (sub_table[cnames[5]]-sub_table[cnames[3]] > threshold) ]=5
+table(cat)
+#sub_pattern=apply(sub_table,2,function(x)x>quantile(x,.75))
+#pattern_class=as.data.frame(sub_pattern) %>% dplyr::distinct()
+#combinations<- expand.grid(lapply(seq(5), function(x) c(TRUE,FALSE)),stringsAsFactors=FALSE)
+#names(combinations)=cnames
+#combinations$num=c(3,4,3,4,3,3,4,5,2,2,3,3,4,3,3,5,2,3,3,2,3,3,3,4,2,3,2,3,1,2,1,3)
+#classes=merge(sub_pattern,combinations,by=cnames,all_x=TRUE)
+
+return(cat)
+
+}
+
+
+con_c1=get_effect_classes(c("C1_Fuzzyset_1","C1_Fuzzyset_2","C1_Fuzzyset_3","C1_Fuzzyset_4","C1_Fuzzyset_5"))
+con_c2=get_effect_classes(c("C2_Fuzzyset_1","C2_Fuzzyset_2","C2_Fuzzyset_3","C2_Fuzzyset_4","C2_Fuzzyset_5"))
+print(table(con_c1,con_c2))
+consistency=(pmin(con_c1,con_c2))
+
+
+cnames=c("ICROSS_Fuzzyset_1","ICROSS_Fuzzyset_2","ICROSS_Fuzzyset_3","ICROSS_Fuzzyset_4","ICROSS_Fuzzyset_5")
+
+effect_cond=get_effect_classes(c("INTER_Fuzzyset_1","INTER_Fuzzyset_2","INTER_Fuzzyset_3","INTER_Fuzzyset_4","INTER_Fuzzyset_5"))
+
+effect_rep=get_effect_classes(c("ICROSS_Fuzzyset_1","ICROSS_Fuzzyset_2","ICROSS_Fuzzyset_3","ICROSS_Fuzzyset_4","ICROSS_Fuzzyset_5"))
+table(consistency,effect_rep)
+
+
+
+
+key_value = list('1' = 'non-consistent',
+                 '2' = 'questionable',
+                 '3' = 'consistent')
+
+key_value = list('1' = 'non-consistent',
+                 '2' = 'questionable',
+                 '3' = 'consistent',
+                 '4' = 'questionable',
+                 '5' = 'non-consistent')
+
+merged$consistency=unlist(lapply(consistency, FUN = function(x){key_value[[x]]}))
+key_value = list('1' = 'strong down',
+                 '2' = 'down',
+                 '3' = 'neutral',
+                 '4' = 'up',
+                 '5' = 'strong up')
+merged$effect_rep=unlist(lapply(effect_rep, FUN = function(x){key_value[[x]]}))
+merged$effect_cond=unlist(lapply(effect_cond, FUN = function(x){key_value[[x]]}))
+
+merged
+
+
+```
+
+
+
+```{r,fig.width=16}
+
+range01 <- function(x){(x-min(x))/(max(x)-min(x))}
+
+result=merged
+result_out=data.frame(GENE.ID=result$GENE.ID,log2FC=merged$FC_mean,ADJ.PVAL=1)
+absfc=abs(result_out$log2FC)
+absfc[is.na(absfc)]=0
+result_out$FC01=range01(absfc)
+
+set_pval=function(bool,num){
+  
+ result_out$ADJ.PVAL[bool]<<- num - result_out$FC01[bool]*num
+}
+
+set_pval(result$consistency =="consistent" & result$effect_rep %in% c("strong up", "strong down"), 0.001)
+set_pval(result$consistency =="consistent"  & result$effect_rep %in% c("up", "down"), 0.01)
+set_pval(result$consistency =="consistent"  & result$effect_rep %in% c("neutral"), 0.4)
+
+set_pval(result$consistency =="questionable"  & result$effect_rep %in% c("strong up", "strong down"), 0.01)
+set_pval(result$consistency =="questionable"  & result$effect_rep %in% c("up", "down"), 0.05)
+set_pval(result$consistency =="questionable"  & result$effect_rep %in% c("neutral"), 0.7)
+
+set_pval(result$consistency =="non-consistent"  & result$effect_rep %in% c("strong up", "strong down"), 0.05)
+set_pval(result$consistency =="non-consistent"  & result$effect_rep %in% c("up", "down"), 0.5)
+set_pval(result$consistency =="non-consistent"  & result$effect_rep %in% c("neutral"), 0.99)
+hist(result_out$ADJ.PVAL)
+merged$new_pval=result_out$ADJ.PVAL
+
+ggplot(merged,aes(x=pmin(C1_Fuzzyset_3,C2_Fuzzyset_3),y=(new_pval),color=is.TRUE))+geom_point() +facet_wrap(is.TRUE~new_pval<0.05) +geom_hline(yintercept = (0.05))
+ggplot(merged,aes(x=pmin(C1_Fuzzyset_3,C2_Fuzzyset_3),y=log10(new_pval),color=is.TRUE))+geom_point() +facet_wrap(is.TRUE~new_pval<0.05) +geom_hline(yintercept = log10(0.05))
+ggplot(merged,aes(x=pmin(C1_Fuzzyset_3,C2_Fuzzyset_3),y=log10(new_pval),color=is.TRUE))+geom_point() +facet_wrap(consistency~effect_rep) +geom_hline(yintercept = log10(0.05))
+
+sum(merged$new_pval<0.05)
+table(merged$new_pval<0.05,merged$is.TRUE)
+
+
+merged[merged$new_pval>0.05& merged$deseq_ADJ.PVAL<0.05 & !is.na(merged$deseq_ADJ.PVAL),]
+```
+```{r,fig.width=16}
+
+ggplot(merged,aes(x=pmin(C1_Fuzzyset_3,C2_Fuzzyset_3),y=(new_pval),color=merged$deseq_ADJ.PVAL<0.05,shape=is.na(merged$deseq_ADJ.PVAL)))+geom_point() +facet_wrap(is.TRUE~new_pval<0.05) +geom_hline(yintercept = (0.05))
+
+table(merged$is.TRUE,merged$deseq_ADJ.PVAL<0.05,merged$new_pval<0.05)
+```
+
+
+```{r,fig.width=16}
+library(ggplot2)
+library(ggpubr)
+
+plot_table=function(summary){
+  table_summary=reshape2::melt(table(summary$consistency,summary$effect_rep))
+  names(table_summary)=c("consistency","effect","Freq")
+  table_summary$consistency=factor(  table_summary$consistency,levels= c("non-consistent","questionable","consistent") )
+  table_summary$effect=factor(  table_summary$effect,levels= c("strong down","down","neutral","up","strong up") )
+  
+  gg1=(
+    ggplot(table_summary,aes(x=consistency, y=effect)) +
+      geom_tile(aes(fill=Freq))+
+      geom_text(aes(label = Freq))+
+      ggtitle("FFC REP main membership")
+
+  )
+  table_summary=reshape2::melt(table(summary$consistency,summary$effect_cond))
+  names(table_summary)=c("consistency","effect","Freq")
+  table_summary$consistency=factor(  table_summary$consistency,levels= c("non-consistent","questionable","consistent") )
+  table_summary$effect=factor(  table_summary$effect,levels= c("strong down","down","neutral","up","strong up") )
+  
+  gg2=(
+    ggplot(table_summary,aes(x=consistency, y=effect)) +
+      geom_tile(aes(fill=Freq))+
+      geom_text(aes(label = Freq))+
+      ggtitle("FFC COND main membership")
+  )
+  
+  print(ggarrange(gg1,gg2))
+}
+
+
+
+plot_table_newcolor=function(summary){
+  table_summary=reshape2::melt(table(summary$consistency,summary$effect_rep))
+  names(table_summary)=c("consistency","effect","Freq")
+  table_summary$consistency=factor(  table_summary$consistency,levels= c("non-consistent","questionable","consistent") )
+  table_summary$effect=factor(  table_summary$effect,levels= c("strong down","down","neutral","up","strong up") )
+  
+  colormapping=c("darkgreen", "lightgreen", "grey", "orange","red")
+  names(colormapping)=c("strong down","down","neutral","up","strong up")
+  
+  alphamapping=c(0.2, 0.4, 0.8)
+  names(alphamapping)=c("non-consistent","questionable","consistent")
+  
+    gg1= ggplot(table_summary,aes(x=consistency, y=effect)) +
+    geom_tile(aes(fill=effect,alpha=consistency))+
+    geom_text(aes(label = Freq,size=Freq))+#,size=6)+
+    theme(legend.position = "none")+
+    xlab("Consistency")+ylab("Effect")+ 
+    scale_fill_manual(values=colormapping)+
+    scale_alpha_manual(values=alphamapping)+
+    scale_size_continuous(range = c(5,7))+
+    theme_classic()+
+    theme(legend.position="none",axis.text.x= element_text(size=12),axis.text.y= element_text(size=12))+
+    ggtitle("FFC REP main membership")
+
+  
+  table_summary=reshape2::melt(table(summary$consistency,summary$effect_cond))
+  names(table_summary)=c("consistency","effect","Freq")
+  table_summary$consistency=factor(  table_summary$consistency,levels= c("non-consistent","questionable","consistent") )
+  table_summary$effect=factor(  table_summary$effect,levels= c("strong down","down","neutral","up","strong up") )
+
+  gg2= ggplot(table_summary,aes(x=consistency, y=effect)) +
+    geom_tile(aes(fill=effect,alpha=consistency))+
+    geom_text(aes(label = Freq,size=Freq))+#,size=6)+
+    theme(legend.position = "none")+
+    xlab("Consistency")+ ylab("Effect")+ 
+    scale_fill_manual(values=colormapping)+
+    scale_alpha_manual(guide=FALSE,values=alphamapping)+
+    scale_size_continuous(range = c(5,7))+
+    theme_classic()+
+    theme(legend.position="none",axis.text.x= element_text(size=12),axis.text.y= element_text(size=12))+
+    ggtitle("FFC COND main membership")
+  print(ggarrange(gg1,gg2))
+  
+}
+
+
+
+plot_table_newcolor(merged)
+plot_table_newcolor(merged[merged$is.TRUE==TRUE,])
+
+```
+
+
+```{r,fig.width=16}
+
+plot_table_newlabel(merged,"is.TRUE")
+
+plot_table_newlabel(merged[!is.na(merged$deseq_ADJ.PVAL),],"is.TRUE")
+
+
+```
+
+
+
